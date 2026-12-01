@@ -571,3 +571,49 @@ html.zoomed-mobile .data-table td.font-mono a {
 .confirmations-low { color: #d97706; font-weight: 600; }
 .confirmations-mid { color: #059669; font-weight: 600; }
 .confirmations-high { color: #0f172a; font-weight: 600; }
+
+/* Upgrade controls */
+.copy-key {
+    color: #4f46e5;
+    font-size: 0.75rem;
+    margin-left: 0.25rem;
+    text-decoration: underline;
+}
+.status-filter {
+    display: inline-block;
+    padding: 0.35rem 0.7rem;
+    border-radius: 9999px;
+    color: #475569;
+    background: #f1f5f9;
+}
+.status-filter.selected { color: #fff; background: #4f46e5; }
+.older-quorums > summary {
+    cursor: pointer;
+    color: #4f46e5;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+/* Desktop layout, including the existing scaled desktop view on portrait phones. */
+@media (min-width: 768px) {
+    .info-line {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 0.75rem;
+        line-height: 1.5;
+    }
+    .info-line > span {
+        min-width: 0;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    .info-line > span:not(:first-child)::before { content: none; }
+    .info-line label { display: block; }
+    .quorum-node {
+        flex: 1 0 125px;
+        max-width: 160px;
+        text-overflow: ellipsis;
+        font-size: 0.75rem;
+    }
+    .sn-table-block .data-table { min-width: 800px; }
+}

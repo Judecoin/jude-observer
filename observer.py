@@ -43,6 +43,11 @@ git_rev = subprocess.run(["git", "rev-parse", "--short=9", "HEAD"],
                          stderr=subprocess.DEVNULL, text=True)
 if git_rev.returncode == 0:
     git_rev = git_rev.stdout.strip()
+    dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                           cwd=os.path.dirname(__file__), stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True)
+    if dirty.returncode == 0 and dirty.stdout.strip():
+        git_rev += " (modified)"
 else:
     _ver_file = os.path.join(os.path.dirname(__file__), '.version')
     try:
@@ -294,7 +299,6 @@ def template_globals():
 @app.route('/page/<int:page>/<int:per_page>')
 @app.route('/range/<int:first>/<int:last>')
 @app.route('/autorefresh/<int:refresh>')
-@app.route('/v<int:style>') # debug while mucking with stylesheets
 @app.route('/')
 def main(refresh=None, page=0, per_page=None, first=None, last=None, style=None):
     omq, oxend = omq_connection()
@@ -435,9 +439,19 @@ def mempool():
 @app.route('/service_nodes')
 def sns():
     omq, oxend = omq_connection()
+    node_status = flask.request.args.get('status', 'all')
+    if node_status not in ('all', 'active', 'awaiting', 'inactive'):
+        flask.abort(404)
+    active_page_size = 50
+    active_page = flask.request.args.get('page', 1, type=int)
+    if active_page < 1:
+        flask.abort(404)
     info = FutureJSON(omq, oxend, 'rpc.get_info', 1)
     awaiting, active, inactive = get_sns(get_sns_future(omq, oxend), info)
     info_data = info.get()
+    active_page_count = max(1, (len(active) + active_page_size - 1) // active_page_size)
+    if active_page > active_page_count:
+        flask.abort(404)
 
     return flask.render_template('service_nodes.html',
         info=info_data,
@@ -446,6 +460,10 @@ def sns():
         active_swarms=len(set(x['swarm_id'] for x in active)),
         awaiting_sns=awaiting,
         inactive_sns=inactive,
+        node_status=node_status,
+        active_page=active_page,
+        active_page_size=active_page_size,
+        active_page_count=active_page_count,
         )
 
 def tx_req(omq, oxend, txids, cache_key='single', **kwargs):

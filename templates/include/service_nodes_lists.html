@@ -26,42 +26,58 @@
     <div class="card overflow-hidden">
         <div class="px-4 py-3 border-b border-slate-200">
             <h2 class="text-base font-semibold text-slate-900">Service Nodes</h2>
+            {%if node_status is defined%}
+            <nav class="flex flex-wrap gap-2 mt-3 text-sm" aria-label="Service node status">
+                <a class="status-filter{%if node_status == 'all'%} selected{%endif%}" href="/service_nodes">All</a>
+                <a class="status-filter{%if node_status == 'active'%} selected{%endif%}" href="/service_nodes?status=active">Active</a>
+                <a class="status-filter{%if node_status == 'awaiting'%} selected{%endif%}" href="/service_nodes?status=awaiting">Awaiting</a>
+                <a class="status-filter{%if node_status == 'inactive'%} selected{%endif%}" href="/service_nodes?status=inactive">Decommissioned</a>
+            </nav>
+            {%endif%}
         </div>
 
         {# Awaiting #}
+        {%if node_status is not defined or node_status in ('all', 'awaiting')%}
         <div class="sn-table-block px-4 py-3 border-b border-slate-100">
             <h3 class="text-sm font-semibold text-slate-700 mb-2" id="service-nodes-awaiting">
                 Awaiting Contributions
                 <span class="badge badge-warning ml-1">{{awaiting_sns | count}}</span>
             </h3>
-            {%include 'include/sn_awaiting.html'%}
+            {%if awaiting_sns%}{%include 'include/sn_awaiting.html'%}{%else%}<p class="text-sm text-slate-500">No nodes awaiting contributions.</p>{%endif%}
         </div>
+        {%endif%}
 
         {# Inactive #}
+        {%if node_status is not defined or node_status in ('all', 'inactive')%}
         <div class="sn-table-block px-4 py-3 border-b border-slate-100">
             <h3 class="text-sm font-semibold text-slate-700 mb-1" id="service-nodes-inactive">
                 Inactive / Decommissioned
                 <span class="badge badge-danger ml-1">{{inactive_sns | count}}</span>
             </h3>
-            <p class="text-xs text-slate-500 mb-2">Currently decommissioned for failing network obligations, not earning rewards, and face deregistration soon.</p>
-            {%include 'include/sn_inactive.html'%}
+            {%if inactive_sns%}
+                <p class="text-xs text-slate-500 mb-2">Currently decommissioned for failing network obligations, not earning rewards, and face deregistration soon.</p>
+                {%include 'include/sn_inactive.html'%}
+            {%else%}<p class="text-sm text-slate-500">No decommissioned nodes.</p>{%endif%}
         </div>
+        {%endif%}
 
         {# Active #}
+        {%if node_status is not defined or node_status in ('all', 'active')%}
         <div class="sn-table-block px-4 py-3">
-            <h3 class="text-sm font-semibold text-slate-700 mb-1">
+            <h3 class="text-sm font-semibold text-slate-700 mb-1" id="service-nodes-active">
                 Active
                 <span class="badge badge-active ml-1">{{active_sns | count}}</span>
             </h3>
             <p class="text-xs text-slate-500 mb-2">
                 Swarm count: <span class="font-medium"{%if active_swarms > 0%} title="= {{"%.2f"|format(active_sns | count / active_swarms)}} SNs per swarm"{%endif%}>{{active_swarms}}</span>
             </p>
-            {%include 'include/sn_active.html'%}
+            {%if active_sns%}{%include 'include/sn_active.html'%}{%else%}<p class="text-sm text-slate-500">No active nodes.</p>{%endif%}
         </div>
+        {%endif%}
     </div>
 </div>
 
-{%if limit_active%}
+{%if limit_active and active_page is not defined%}
 <div class="section pb-2">
     <a href="/service_nodes" class="text-sm text-brand-600 hover:text-brand-700">
         View full service node list &rarr;

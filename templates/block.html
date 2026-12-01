@@ -1,4 +1,5 @@
 {% extends "_basic.html" %}
+{% import 'include/copy_pubkey.html' as copy_pubkey %}
 
 {% block content %}
 <div class="section py-6">
@@ -32,7 +33,9 @@
                     {%endif%}
                 </div>
                 <div><span class="text-slate-500">Hash:</span> <span class="font-mono text-xs break-all">{{block_header.hash}}</span></div>
+                {%if block_header.l2_height is defined and block_header.l2_height is not none%}
                 <div><span class="text-slate-500">L2 Height:</span> <span class="font-semibold">{{block_header.l2_height}}</span></div>
+                {%endif%}
             </div>
         </div>
     </div>
@@ -53,7 +56,6 @@
             <div class="stat-item">
                 <div class="stat-label">Block Size</div>
                 <div class="stat-value">{{block_header.block_size | si}}B</div>
-                <div class="text-xs text-slate-400">{{(block_header.block_size - block_header.block_weight) | si}}B block + {{block_header.block_weight | si}}B txs</div>
             </div>
             {%if block_header.major_version < 17 and block_header.get('nonce', 0) != 0%}
                 <div class="stat-item" title="~ {{(block_header.difficulty / 120) | si }}H/s network hashrate&#10;Cumulative difficulty {{block_header.cumulative_difficulty}}&#10;Miner nonce: {{block_header.nonce}}">
@@ -97,7 +99,7 @@
             {%if miner_tx.extra.sn_winner == "0000000000000000000000000000000000000000000000000000000000000000"%}
                 None
             {%else%}
-                <a href="/sn/{{miner_tx.extra.sn_winner}}" class="font-mono text-xs">{{miner_tx.extra.sn_winner}}</a>
+                <a href="/sn/{{miner_tx.extra.sn_winner}}" class="font-mono text-xs">{{miner_tx.extra.sn_winner}}</a> {{copy_pubkey.button(miner_tx.extra.sn_winner)}}
             {%endif%}
         </div>
         {%endif%}
@@ -145,7 +147,6 @@
                         <th>Type</th>
                         <th>Transaction Hash</th>
                         <th class="hidden sm:table-cell">Fee</th>
-                        <th class="hidden lg:table-cell">Outputs</th>
                         <th class="hidden md:table-cell">In/Out</th>
                         <th class="hidden sm:table-cell">TX Size</th>
                     </tr>
@@ -158,7 +159,6 @@
                         <td>{{symbol.display(tx, text=True)}}</td>
                         <td class="font-mono text-xs"><a href="/tx/{{tx.tx_hash}}">{{tx.tx_hash}}</a></td>
                         <td class="hidden sm:table-cell">{{fee.display(tx)}}</td>
-                        <td class="hidden lg:table-cell"></td>
                         <td class="hidden md:table-cell">{{tx.vin | length}}/{{tx.vout | length}}</td>
                         <td class="hidden sm:table-cell">{{tx.size | si}}B</td>
                     </tr>

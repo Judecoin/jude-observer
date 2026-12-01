@@ -1,4 +1,5 @@
 {% extends "_basic.html" %}
+{% import 'include/copy_pubkey.html' as copy_pubkey %}
 
 {% block content %}
 
@@ -14,10 +15,10 @@
             <div class="sn-info">
                 <h2 class="text-lg font-semibold text-slate-900 mb-3">Service Node Details</h2>
                 <div class="space-y-1.5 text-sm">
-                    <div><span class="text-slate-500">Public Key:</span> <span class="font-mono text-xs break-all">{{sn.service_node_pubkey}}</span></div>
+                    <div><span class="text-slate-500">Public Key:</span> <span class="font-mono text-xs break-all">{{sn.service_node_pubkey}}</span> {{copy_pubkey.button(sn.service_node_pubkey)}}</div>
                     {%if sn.pubkey_ed25519 %}
                         {%if sn.pubkey_ed25519 != sn.service_node_pubkey%}
-                            <div><span class="text-slate-500">Auxiliary Key:</span> <span class="font-mono text-xs break-all">{{sn.pubkey_ed25519}}</span></div>
+                            <div><span class="text-slate-500">Auxiliary Key:</span> <span class="font-mono text-xs break-all">{{sn.pubkey_ed25519}}</span> {{copy_pubkey.button(sn.pubkey_ed25519)}}</div>
                         {%endif%}
                     {%endif%}
                     <div><span class="text-slate-500">Operator:</span> <span class="font-mono text-xs break-all">{{sn.operator_address}}</span></div>
@@ -136,7 +137,7 @@
                         {%if next_test.height == info.height%}<span class="badge badge-active">Now!</span>
                         {%else%}<span class="text-xs text-slate-400">(~{{((next_test.height - info.height) * info.target) | reltime(in_ago=false)}})</span>{%endif%}
                     {%else%}
-                        <span class="text-slate-400" title=">12 blocks (~24 min): only recent quorums known">Unknown</span>
+                        <span class="text-slate-400" title="More than 12 blocks ahead; only recent quorums are available">Unknown</span>
                     {%endif%}
                 </div>
             </div>

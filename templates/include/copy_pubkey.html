@@ -1,0 +1,3 @@
+{% macro button(pubkey) -%}
+{% if pubkey %}<button type="button" class="copy-key" data-copy="{{pubkey}}" aria-label="Copy full public key" title="Copy full public key">Copy</button>{% endif %}
+{%- endmacro %}

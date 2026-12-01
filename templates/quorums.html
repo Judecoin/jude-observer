@@ -3,23 +3,26 @@
 {% block content %}
 
 <div class="section py-6">
+    {%set block_minutes = (info.target / 60) if info.target is defined and info.target > 0 else none%}
 
     {# --- Testing Quorums --- #}
     <div class="mb-8">
         <h2 class="text-lg font-semibold text-slate-900 mb-1">Testing Quorums</h2>
         <p class="text-xs text-slate-500 mb-3">Service node obligation testing</p>
 
+        <p class="text-xs text-slate-500 mb-3">Times are estimates based on the current block target ({{info.target}} seconds).</p>
         <div class="quorum-grid">
             {%for q in quorums.obligation[-18:] | reverse%}
+                {%if loop.index == 7%}</div><details class="older-quorums mt-3"><summary>Show older testing quorums</summary><div class="quorum-grid mt-3">{%endif%}
                 <div class="quorum-card{%if q.height + 13 == info.height%} active{%endif%}" style="flex-basis: 280px">
                     <div class="quorum-header" title="Determined by block {{q.height}}">
                         Block {{q.height + 13}}
                         {%if q.height + 13 > info.height%}
-                            <span class="text-slate-400">(~{{(q.height + 13 - info.height) * 2}} min)</span>
+                            {%if block_minutes%}<span class="text-slate-400">(~{{((q.height + 13 - info.height) * block_minutes) | round(1) | chop0}} min)</span>{%endif%}
                         {%elif q.height + 13 == info.height%}
                             <span class="text-brand-600">(now!)</span>
                         {%else%}
-                            <span class="text-slate-400">(~{{(info.height - (q.height + 13)) * 2}} min ago)</span>
+                            {%if block_minutes%}<span class="text-slate-400">(~{{((info.height - (q.height + 13)) * block_minutes) | round(1) | chop0}} min ago)</span>{%endif%}
                         {%endif%}
                     </div>
                     <div class="quorum-body">
@@ -27,7 +30,7 @@
                             <label>Validators</label>
                             <div class="quorum-nodes">
                                 {%for v in q.quorum.validators%}
-                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}">{{v}}</a>
+                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}">{{v[:10]}}…{{v[-6:]}}</a>
                                 {%endfor%}
                             </div>
                         </div>
@@ -35,7 +38,7 @@
                             <label>SNs to test</label>
                             <div class="quorum-nodes">
                                 {%for w in q.quorum.workers%}
-                                    <a class="quorum-node" href="/sn/{{w}}" title="{{w}}">{{w}}</a>
+                                    <a class="quorum-node" href="/sn/{{w}}" title="{{w}}">{{w[:10]}}…{{w[-6:]}}</a>
                                 {%endfor%}
                             </div>
                         </div>
@@ -43,6 +46,7 @@
                 </div>
             {%endfor%}
         </div>
+        {%if quorums.obligation|length > 6%}</details>{%endif%}
     </div>
 
     {# --- Pulse Quorums --- #}
@@ -53,6 +57,7 @@
 
         <div class="quorum-grid">
             {%for q in quorums.pulse[-24:] | reverse%}
+                {%if loop.index == 7%}</div><details class="older-quorums mt-3"><summary>Show older pulse quorums</summary><div class="quorum-grid mt-3">{%endif%}
                 <div class="quorum-card{%if q.height == info.height%} active{%endif%}" style="flex-basis: 200px"
                      {%if q.height == info.height%}title="Primary pulse block producer and signers"{%endif%}>
                     <div class="quorum-header">
@@ -63,7 +68,7 @@
                             <label>Block producer</label>
                             <div class="quorum-nodes producer">
                                 {%for w in q.quorum.workers%}
-                                    <a class="quorum-node" href="/sn/{{w}}" title="{{w}}">{{w}}</a>
+                                    <a class="quorum-node" href="/sn/{{w}}" title="{{w}}">{{w[:10]}}…{{w[-6:]}}</a>
                                 {%endfor%}
                             </div>
                         </div>
@@ -71,7 +76,7 @@
                             <label>Validators</label>
                             <div class="quorum-nodes">
                                 {%for v in q.quorum.validators%}
-                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}">{{v}}</a>
+                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}">{{v[:10]}}…{{v[-6:]}}</a>
                                 {%endfor%}
                             </div>
                         </div>
@@ -79,6 +84,7 @@
                 </div>
             {%endfor%}
         </div>
+        {%if quorums.pulse|length > 6%}</details>{%endif%}
     </div>
     {%endif%}
 
@@ -89,13 +95,14 @@
 
         <div class="quorum-grid">
             {%for q in quorums.checkpoint[-12:] | reverse%}
+                {%if loop.index == 7%}</div><details class="older-quorums mt-3"><summary>Show older checkpoint quorums</summary><div class="quorum-grid mt-3">{%endif%}
                 <div class="quorum-card" style="flex-basis: 200px">
                     <div class="quorum-header" title="Determined by block {{q.height - 11}}">Block {{q.height}}</div>
                     <div class="quorum-body">
                         <div class="quorum-section">
                             <div class="quorum-nodes">
                                 {%for v in q.quorum.validators%}
-                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}&#10;Validator {{loop.index}}/{{q.quorum.validators | length}}">{{v}}</a>
+                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}&#10;Validator {{loop.index}}/{{q.quorum.validators | length}}">{{v[:10]}}…{{v[-6:]}}</a>
                                 {%endfor%}
                             </div>
                         </div>
@@ -103,6 +110,7 @@
                 </div>
             {%endfor%}
         </div>
+        {%if quorums.checkpoint|length > 6%}</details>{%endif%}
     </div>
 
     {# --- Blink Quorums --- #}
@@ -112,6 +120,7 @@
 
         <div class="quorum-grid">
             {%for q in quorums.blink[-9:-1] | reverse%}
+                {%if loop.index == 5%}</div><details class="older-quorums mt-3"><summary>Show older blink quorums</summary><div class="quorum-grid mt-3">{%endif%}
                 {%set qnext = quorums.blink[-loop.index]%}
                 {%set current = q.height + 30 <= info.height <= q.height + 34%}
                 <div class="quorum-card{%if current%} active{%endif%}" style="flex-basis: 260px" title="Determined by blocks {{q.height}} and {{qnext.height}}">
@@ -124,7 +133,7 @@
                             <label title="Subquorum 0; blink must be approved by at least 7 SNs from each">Q&#x2080;</label>
                             <div class="quorum-nodes">
                                 {%for v in qnext.quorum.validators%}
-                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}">{{v}}</a>
+                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}">{{v[:10]}}…{{v[-6:]}}</a>
                                 {%endfor%}
                             </div>
                         </div>
@@ -132,7 +141,7 @@
                             <label title="Subquorum 1; blink must be approved by at least 7 SNs from each">Q&#x2081;</label>
                             <div class="quorum-nodes">
                                 {%for v in q.quorum.validators%}
-                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}">{{v}}</a>
+                                    <a class="quorum-node" href="/sn/{{v}}" title="{{v}}">{{v[:10]}}…{{v[-6:]}}</a>
                                 {%endfor%}
                             </div>
                         </div>
@@ -140,6 +149,7 @@
                 </div>
             {%endfor%}
         </div>
+        {%if quorums.blink|length > 5%}</details>{%endif%}
     </div>
 
 </div>

@@ -58,9 +58,6 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" type="text/css" href="/style.css">
-    {% if refresh %}
-      <meta http-equiv="refresh" content="{{refresh}}">
-    {% endif %}
   {% endblock %}
   <link rel="icon" type="image/png" href="/static/favicon16.png" sizes="16x16">
   <link rel="icon" type="image/png" href="/static/favicon32.png" sizes="32x32">
@@ -145,7 +142,7 @@
       <p class="text-sm text-slate-400">
         <a href="https://github.com/judecoin/jude-observer" class="hover:text-brand-600 transition-colors">Source Code</a>
         <span class="mx-1.5 text-slate-300">·</span>
-        <span class="font-mono text-xs">{{server.revision}}</span>
+        <span class="font-mono text-xs" title="Installed explorer build; may differ from the public repository">Build {{server.revision}}</span>
         <span class="mx-1.5 text-slate-300">·</span>
         <span class="font-mono text-xs">{{info.version}}</span>
       </p>
@@ -155,8 +152,38 @@
 </footer>
 
 <script>
+// The chain targets one block every 180 seconds; refresh visible pages every 30 seconds.
+// Do not interrupt a search or a text selection, and restore the reader's position.
+const refreshSeconds = {{ (refresh if refresh and refresh >= 20 and refresh <= 300 else 30) | tojson }};
+const scrollKey = 'jude-scroll:' + location.pathname + location.search;
+try {
+  const saved = sessionStorage.getItem(scrollKey);
+  if (saved !== null) {
+    sessionStorage.removeItem(scrollKey);
+    window.addEventListener('load', () => window.scrollTo(0, Number(saved)), {once: true});
+  }
+} catch (_) {}
+window.setInterval(() => {
+  if (document.hidden || document.activeElement?.matches('input, textarea, select') ||
+      window.getSelection()?.toString()) return;
+  try { sessionStorage.setItem(scrollKey, String(window.scrollY)); } catch (_) {}
+  window.location.reload();
+}, refreshSeconds * 1000);
 document.getElementById('mobile-menu-btn')?.addEventListener('click',function(){
   document.getElementById('mobile-menu')?.classList.toggle('hidden');
+});
+document.addEventListener('click', async function (event) {
+  const button = event.target.closest('[data-copy]');
+  if (!button) return;
+  try {
+    await navigator.clipboard.writeText(button.dataset.copy);
+    const previous = button.textContent;
+    button.textContent = 'Copied';
+    button.setAttribute('aria-label', 'Copied public key');
+    window.setTimeout(() => { button.textContent = previous; button.setAttribute('aria-label', 'Copy full public key'); }, 1500);
+  } catch (_) {
+    button.textContent = 'Copy failed';
+  }
 });
 </script>
 </body>

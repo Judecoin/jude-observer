@@ -3,7 +3,7 @@
 {% block content %}
     {%set limit_awaiting = none%}
     {%set limit_inactive = none%}
-    {%set limit_active = none%}
+    {%set limit_active = active_page_size%}
 
     {%include 'include/service_nodes_lists.html'%}
 {% endblock %}

@@ -3,10 +3,12 @@
 {% import 'include/tx_type_symbol.html' as sym %}
 {% import 'include/tx_fee.html' as fee %}
 {% import 'include/tx_state_reason.html' as readable_reason %}
+{% import 'include/copy_pubkey.html' as copy_pubkey %}
 
 {% block content %}
 
 <div class="section py-6">
+    {%set private_amounts = not tx.coinbase and tx.version >= 2 and 'rct_signatures' in tx%}
 
     {# --- TX Header --- #}
     <div class="card p-4 mb-4">
@@ -104,7 +106,12 @@
               </span>
             {%endif%}
         </div>
-        <div class="mt-2 text-xs text-slate-400 break-all"><label class="text-slate-500">Extra:</label> {{tx.tx_extra_raw}}</div>
+        {%if tx.tx_extra_raw%}
+        <details class="mt-3 text-xs text-slate-600">
+            <summary class="cursor-pointer text-brand-600">Show raw extra</summary>
+            <div class="mt-2 font-mono break-all">{{tx.tx_extra_raw}}</div>
+        </details>
+        {%endif%}
     </div>
 
     {# --- Special TX Metadata --- #}
@@ -128,7 +135,7 @@
 
             {%set sn_index = tx.extra.sn_state_change.index%}
             {%if testing_quorum%}
-                <p class="text-sm mb-2"><span class="text-slate-500">SN Public Key:</span> <a href="/sn/{{testing_quorum.workers[sn_index]}}" class="font-mono text-xs">{{testing_quorum.workers[sn_index]}}</a></p>
+                <p class="text-sm mb-2"><span class="text-slate-500">SN Public Key:</span> <a href="/sn/{{testing_quorum.workers[sn_index]}}" class="font-mono text-xs">{{testing_quorum.workers[sn_index]}}</a> {{copy_pubkey.button(testing_quorum.workers[sn_index])}}</p>
             {%endif%}
 
             {%if show_reasons%}
@@ -190,7 +197,7 @@
         {% elif tx.type == 2 %}
             <div class="card p-4 mb-4">
                 <h2 class="text-base font-semibold text-slate-700 mb-2">🔓 Service Node Unlock</h2>
-                <p class="text-sm"><span class="text-slate-500">SN Public Key:</span> <a href="/sn/{{tx.extra.sn_pubkey}}" class="font-mono text-xs">{{tx.extra.sn_pubkey}}</a></p>
+                <p class="text-sm"><span class="text-slate-500">SN Public Key:</span> <a href="/sn/{{tx.extra.sn_pubkey}}" class="font-mono text-xs">{{tx.extra.sn_pubkey}}</a> {{copy_pubkey.button(tx.extra.sn_pubkey)}}</p>
             </div>
         {% elif tx.type == 4 and 'lns' in tx.extra %}
             <div class="card p-4 mb-4">
@@ -204,12 +211,12 @@
             <div class="card p-4 mb-4">
                 <h2 class="text-base font-semibold text-slate-700 mb-3">🏁 Service Node Registration</h2>
                 <div class="space-y-1 text-sm">
-                    <div><span class="text-slate-500">SN Public Key:</span> <a href="/sn/{{tx.extra.sn_pubkey}}" class="font-mono text-xs">{{tx.extra.sn_pubkey}}</a></div>
+                    <div><span class="text-slate-500">SN Public Key:</span> <a href="/sn/{{tx.extra.sn_pubkey}}" class="font-mono text-xs">{{tx.extra.sn_pubkey}}</a> {{copy_pubkey.button(tx.extra.sn_pubkey)}}</div>
                     <div><span class="text-slate-500">Operator fee:</span>
                         {%if tx.extra.sn_registration.contributors[0].portion == 1000000%}N/A (solo)
                         {%else%}{{(tx.extra.sn_registration.fee / 10000) | chop0}}%{%endif%}
                     </div>
-                    <div><span class="text-slate-500">Contribution:</span> {%if 'stake_amount' in tx%}{{tx.stake_amount | cash(tag_name='JUDE')}}{%else%}???{%endif%}</div>
+                    <div><span class="text-slate-500">Contribution:</span> {%if 'stake_amount' in tx%}{{tx.stake_amount | cash(tag_name='JUDE')}}{%else%}Unavailable{%endif%}</div>
                     {%if 'expiry' in tx.extra.sn_registration%}
                         <div><span class="text-slate-500">Expiration:</span> {{tx.extra.sn_registration.expiry | from_timestamp | format_datetime}}, or {{(tx.extra.sn_registration.expiry|from_timestamp - server.datetime) | reltime}}</div>
                     {%elif 'hardfork' in tx.extra.sn_registration%}
@@ -236,9 +243,9 @@
             <div class="card p-4 mb-4">
                 <h2 class="text-base font-semibold text-slate-700 mb-2">⚑ Service Node Contribution</h2>
                 <div class="space-y-1 text-sm">
-                    <div><span class="text-slate-500">SN Public Key:</span> <span class="font-mono text-xs">{{tx.extra.sn_pubkey}}</span></div>
+                    <div><span class="text-slate-500">SN Public Key:</span> <span class="font-mono text-xs">{{tx.extra.sn_pubkey}}</span> {{copy_pubkey.button(tx.extra.sn_pubkey)}}</div>
                     <div><span class="text-slate-500">Contributor:</span> <span class="font-mono text-xs">{{tx.extra.sn_contributor}}</span></div>
-                    <div><span class="text-slate-500">Amount:</span> {%if 'stake_amount' in tx%}{{tx.stake_amount | cash(tag_name='JUDE')}}{%else%}???{%endif%}</div>
+                    <div><span class="text-slate-500">Amount:</span> {%if 'stake_amount' in tx%}{{tx.stake_amount | cash(tag_name='JUDE')}}{%else%}Unavailable{%endif%}</div>
                 </div>
             </div>
         {% elif 'type' in tx.extra %}
@@ -259,7 +266,7 @@
             {% elif tx.extra.type == 'ethereum_new_service_node' %}
                 <h2 class="text-base font-semibold text-slate-700 mb-3">Service Node Registration</h2>
                 <div class="space-y-1 text-sm">
-                    <div><span class="text-slate-500">SN Public Key:</span> <span class="font-mono text-xs">{{tx.extra.service_node_pubkey}}</span></div>
+                    <div><span class="text-slate-500">SN Public Key:</span> <span class="font-mono text-xs">{{tx.extra.service_node_pubkey}}</span> {{copy_pubkey.button(tx.extra.service_node_pubkey)}}</div>
                     <div><span class="text-slate-500">BLS Public Key:</span> <span class="font-mono text-xs">{{tx.extra.bls_pubkey}}</span></div>
                     <div><span class="text-slate-500">ETH Address:</span> <span class="font-mono text-xs">{{tx.extra.eth_address}}</span></div>
                     <div><span class="text-slate-500">Operator fee:</span>
@@ -291,7 +298,7 @@
     <div class="card overflow-hidden mb-4">
         <div class="px-4 py-3 border-b border-slate-200">
             <h2 class="text-sm font-semibold text-slate-700">Outputs</h2>
-            <p class="text-xs text-slate-500">{{tx.vout|length}} output(s) for total of {{tx.vout | sum(attribute='amount') | cash(tag_name='JUDE', zero='<span title="Regular JUDE tx amounts are private">???</span>') | safe}}</p>
+            <p class="text-xs text-slate-500">{{tx.vout|length}} output(s) · total amount: {%if private_amounts%}<span title="Hidden by RingCT">Confidential</span>{%else%}{{tx.vout | sum(attribute='amount') | cash(tag_name='JUDE')}}{%endif%}</p>
         </div>
         <div class="table-wrap">
             <table class="data-table">
@@ -306,7 +313,7 @@
                     {%for out in tx.vout%}
                     <tr>
                         <td class="font-mono text-xs break-all"><span class="text-slate-400">{{loop.index0}}:</span> {{out.target.key}}</td>
-                        <td>{{out.amount | cash(tag_name='JUDE', zero='?')}}</td>
+                        <td>{%if private_amounts%}<span title="Hidden by RingCT">Confidential</span>{%else%}{{out.amount | cash(tag_name='JUDE')}}{%endif%}</td>
                         <td>{%if 'output_indices' in tx%}{{tx.output_indices[loop.index0]}}{%endif%}</td>
                     </tr>
                     {%endfor%}
@@ -321,7 +328,7 @@
     <div class="card overflow-hidden mb-4">
         <div class="px-4 py-3 border-b border-slate-200">
             <h2 class="text-sm font-semibold text-slate-700">Inputs</h2>
-            <p class="text-xs text-slate-500">{{tx.vin|length}} input(s) for total of {{tx.vin | sum(attribute='key.amount') | cash(tag_name='JUDE', zero='<span title="Regular JUDE tx amounts are private">???</span>') | safe}}</p>
+            <p class="text-xs text-slate-500">{{tx.vin|length}} input(s) · total amount: {%if private_amounts%}<span title="Hidden by RingCT">Confidential</span>{%else%}{{tx.vin | sum(attribute='key.amount') | cash(tag_name='JUDE')}}{%endif%}</p>
         </div>
         <div class="table-wrap p-4">
             <table class="data-table">
@@ -331,9 +338,9 @@
                         <span class="text-slate-500 text-xs">Key Image {{loop.index0}}:</span>
                         <span class="font-mono text-xs break-all">{{inp.key.k_image}}</span>
                     </td>
-                    <td class="text-right text-sm">Amount: {{inp.key.amount | cash(tag_name='JUDE', zero='?')}}</td>
+                    <td class="text-right text-sm">Amount: {%if private_amounts%}<span title="Hidden by RingCT">Confidential</span>{%else%}{{inp.key.amount | cash(tag_name='JUDE')}}{%endif%}</td>
                 </tr>
-                {%if config.enable_mixins_details%}
+                {%if config.enable_mixins_details and inp.key.key_indices%}
                     <tr class="bg-slate-50">
                         <th class="text-left text-xs">Ring Members</th>
                         <th class="text-left text-xs">Block</th>

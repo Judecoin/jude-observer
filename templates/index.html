@@ -66,24 +66,28 @@
                 <div class="stat-label">Blockchain Size</div>
                 <div class="stat-value">{{info.database_size | si}}B</div>
             </div>
+            <div class="stat-item">
+                <div class="stat-label">Block Target</div>
+                <div class="stat-value">{{info.target}}s</div>
+            </div>
         </div>
     </div>
     {% endif %}
 
-    {# --- Circulating Supply --- #}
+    {# --- Net issued supply; locked balances are not subtracted --- #}
     <div class="card p-4 mb-6">
-        <h2 class="text-sm font-semibold text-slate-700 uppercase tracking-wider mb-2">Circulating Supply</h2>
+        <h2 class="text-sm font-semibold text-slate-700 uppercase tracking-wider mb-2">Net Issued Supply</h2>
         {% if not emission or emission.status == 'BUSY' %}
             <p class="text-sm text-slate-500 italic">Calculating...</p>
         {% elif emission.status == 'OK' %}
-            <div class="flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm">
-                <span class="text-lg font-bold text-slate-900">{{(emission.emission_amount - emission.burn_amount) | cash(tag_name='JUDE')}}</span>
+            <div class="text-lg font-bold text-slate-900 break-words">{{(emission.emission_amount - emission.burn_amount) | cash(tag_name='JUDE')}}</div>
+            <div class="flex flex-wrap gap-x-6 gap-y-1 text-sm mt-2">
                 <span class="text-slate-500" title="Gross emitted coins">Coinbase: <span class="font-medium text-slate-700">{{emission.emission_amount | cash(tag_name='JUDE')}}</span></span>
                 <span class="text-slate-500" title="Transaction fees">Fees: <span class="font-medium text-slate-700">{{emission.fee_amount | cash(tag_name='JUDE')}}</span></span>
                 <span class="text-slate-500" title="Burned fees">Burned: <span class="font-medium text-slate-700">{{emission.burn_amount | cash(tag_name='JUDE')}}</span></span>
                 <span class="text-slate-500" title="Accrued batch rewards">Batched: <span class="font-medium text-slate-700">{{accrued_total | cash}}</span></span>
             </div>
-            <p class="text-xs text-slate-400 mt-1">* May exclude locked JUDE. Fees = paid TX fees minus burned portion.</p>
+            <p class="text-xs text-slate-500 mt-2">Coinbase minus burned JUDE. Locked and staked balances are not subtracted. Fees = paid TX fees minus burned portion.</p>
         {%endif%}
     </div>
 

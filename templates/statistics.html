@@ -1,4 +1,5 @@
 {% extends "_basic.html" %}
+{% import 'include/copy_pubkey.html' as copy_pubkey %}
 
 {% block title %}Statistics — {% endblock %}
 
@@ -141,7 +142,7 @@
         <tbody>
           {% for node in unstaking_nodes %}
           <tr>
-            <td class="font-mono text-xs"><a href="/sn/{{ node.pubkey }}">{{ node.pubkey | ellipsize(10, 6) }}</a></td>
+            <td class="font-mono text-xs"><a href="/sn/{{ node.pubkey }}">{{ node.pubkey | ellipsize(10, 6) }}</a> {{copy_pubkey.button(node.pubkey)}}</td>
             <td class="font-medium">{{ node.staked | cash(tag=False, decimals=1) }}</td>
             <td class="hidden sm:table-cell">{{ "{:,}".format(node.unlock_height) }}</td>
             <td>
@@ -158,7 +159,7 @@
     {% else %}
     <div class="p-8 text-center text-slate-400">
       <p class="text-lg">No pending unlock requests</p>
-      <p class="text-sm mt-1">All service nodes are currently staked and active</p>
+      <p class="text-sm mt-1">No service nodes have requested stake unlock.</p>
     </div>
     {% endif %}
   </div>
