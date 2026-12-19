@@ -1,7 +1,10 @@
 import type { ExplorerBootstrap, BlocksPageSnapshot, TransactionsPageSnapshot } from "../app/explorer-types";
 import { isValidChainSnapshot, isValidNetworkPreview, isValidQuorumSnapshot, isValidServiceNodesSnapshot } from "../app/explorer/snapshot-validation";
-import { cachedNetworkLiveResponse, cachedQuorumLiveResponse, cachedServiceNodesLiveResponse, cachedTransactionPoolLiveResponse } from "./live-responses";
+import { cachedNetworkLiveResponse, cachedQuorumLiveResponse, cachedServiceNodesLiveResponse, cachedTransactionPoolLiveResponse,
+  createNetworkLiveResponse, createQuorumLiveResponse, createServiceNodesLiveResponse, createTransactionPoolLiveResponse } from "./live-responses";
 import { cachedChainResponse } from "./chain-cache";
+import { createChainResponse } from "./chain";
+import { attachForkArchive } from "./fork-archive";
 import { blocksPageResponse, transactionsPageResponse } from "./ledger";
 import type { EdgeCache, ExecutionContext, Env } from "./runtime-types";
 import { persistBootstrapSnapshot, readPersistedSnapshots, persistedSnapshotKey, PERSISTED_SNAPSHOT_MAX_AGE_MS } from "./bootstrap-store";
@@ -12,7 +15,7 @@ type Component = { kind: BootstrapSnapshotKind; url: URL; key: string };
 type Entry = { data: Snapshot; fetchedAt: number };
 const FRESH_MS = 5_000;
 const STALE_MS = 300_000;
-const FIRST_RENDER_MS = 4_000;
+const FIRST_RENDER_MS = 1_200;
 const BOOTSTRAP_CACHE_READ_MS = 250;
 const PRODUCER_MS = 35_000;
 const MAX_ENTRIES = 128;
@@ -241,30 +244,54 @@ async function transactionUserPage(item: Component): Promise<TransactionsPageSna
   return null;
 }
 
-async function loadComponent(item: Component, ctx: ExecutionContext): Promise<Snapshot | null> {
+async function loadComponent(item: Component, ctx: ExecutionContext, env?: Env, fresh = false): Promise<Snapshot | null> {
   if (item.kind === "transactions") return transactionUserPage(item);
   let response: Response;
-  if (item.kind === "network") response = await cachedNetworkLiveResponse(item.url, ctx);
-  else if (item.kind === "serviceNodes") response = await cachedServiceNodesLiveResponse(item.url, ctx);
-  else if (item.kind === "quorums") response = await cachedQuorumLiveResponse(item.url, ctx);
-  else if (item.kind === "transactionPool") response = await cachedTransactionPoolLiveResponse(item.url, ctx);
-  else if (item.kind === "chain") response = await cachedChainResponse(new Request(item.url), item.url, ctx);
+  if (item.kind === "network") response = await (fresh ? createNetworkLiveResponse() : cachedNetworkLiveResponse(item.url, ctx));
+  else if (item.kind === "serviceNodes") {
+    response = await (fresh ? createServiceNodesLiveResponse(item.url) : cachedServiceNodesLiveResponse(item.url, ctx));
+    if (fresh && env) response = await attachForkArchive(response, env, ctx);
+  }
+  else if (item.kind === "quorums") response = await (fresh ? createQuorumLiveResponse(item.url) : cachedQuorumLiveResponse(item.url, ctx));
+  else if (item.kind === "transactionPool") response = await (fresh ? createTransactionPoolLiveResponse() : cachedTransactionPoolLiveResponse(item.url, ctx));
+  else if (item.kind === "chain") response = await (fresh ? createChainResponse(item.url) : cachedChainResponse(new Request(item.url), item.url, ctx));
   else response = await blocksPageResponse(item.url);
   return responseData(item, response);
 }
 
-function refreshComponent(item: Component, ctx: ExecutionContext, env?: Env) {
+function refreshComponent(item: Component, ctx: ExecutionContext, env?: Env, fresh = false) {
   const existing = pending.get(item.key);
   if (existing) return existing;
   if (pending.size >= MAX_PENDING) return Promise.resolve(null);
   let timer: ReturnType<typeof setTimeout>;
   const deadline = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PRODUCER_MS); });
-  const work = Promise.race([loadComponent(item, ctx).catch(() => null), deadline]).then(async (data) => (
+  const work = Promise.race([loadComponent(item, ctx, env, fresh).catch(() => null), deadline]).then(async (data) => (
     data && validSnapshot(item.kind, data, item.url) ? storeEntry(item, data, ctx).then((selected) => { persistBootstrapSnapshot(item.key, selected, env, ctx); return selected; }) : null
   )).finally(() => { clearTimeout(timer); if (pending.get(item.key) === work) pending.delete(item.key); });
   pending.set(item.key, work);
   ctx.waitUntil(work.then(() => undefined));
   return work;
+}
+
+export async function warmExplorerSnapshots(origin: URL, ctx: ExecutionContext, env: Env): Promise<void> {
+  const entries: Array<[BootstrapSnapshotKind, string]> = [
+    ["network", "/api/network"],
+    ["serviceNodes", "/api/service-nodes-live"],
+    ["blocks", "/api/blocks?pageSize=10"],
+    ["transactions", "/api/transactions?pageSize=10"],
+    ["blocks", "/api/blocks?pageSize=50"],
+    ["transactions", "/api/transactions?pageSize=50"],
+    ["chain", "/api/chain?blockPage=0&blockPageSize=10&transactionPage=0&transactionPageSize=10&overview=1"],
+    ["chain", "/api/chain?blockPage=0&blockPageSize=10&transactionPage=0&transactionPageSize=10"],
+    ["quorums", "/api/quorums?pageSize=10&latest=1"],
+    ["transactionPool", "/api/transaction-pool"],
+  ];
+  for (const batch of [entries.slice(0, 6), entries.slice(6)]) {
+    await Promise.allSettled(batch.map(([kind, path]) => {
+      const item = component(kind, new URL(path, origin));
+      return item ? refreshComponent(item, ctx, env, true) : Promise.resolve(null);
+    }));
+  }
 }
 
 
@@ -330,29 +357,38 @@ export async function explorerBootstrap(url: URL, ctx: ExecutionContext, env?: E
   };
   let durableRead: Promise<Record<string, unknown>> | undefined;
   const persisted = () => durableRead ??= readPersistedSnapshots(items.map((item) => item.key), url.origin, env);
+  let remainingCacheReads = items.length;
+  let cachesReady: () => void;
+  const cachedComponentsReady = new Promise<void>((resolve) => { cachesReady = resolve; });
   const work = items.map(async (item) => {
-    const memoryEntry = memory.get(item.key);
-    const durable = !memoryEntry || Date.now() - memoryEntry.fetchedAt > PERSISTED_SNAPSHOT_MAX_AGE_MS ? persisted() : null;
-    const cached = await readEntry(item, PERSISTED_SNAPSHOT_MAX_AGE_MS);
-    if (cached) {
-      writeResult(item, cached.data);
-      if (Date.now() - cached.fetchedAt > FRESH_MS) void refreshComponent(item, ctx, env);
-      return;
-    }
-    const refreshing = refreshComponent(item, ctx, env);
-    const stored = (await (durable ?? persisted()))[persistedSnapshotKey(item.key) ?? ""];
-    if (stored && validSnapshot(item.kind, stored, item.url)
-      && Date.now() - Date.parse(stored.fetchedAt) <= PERSISTED_SNAPSHOT_MAX_AGE_MS) {
-      writeResult(item, stored);
-      memory.set(item.key, { data: stored, fetchedAt: Date.parse(stored.fetchedAt) });
-      return;
+    let refreshing: Promise<Snapshot | null> | undefined;
+    try {
+      const memoryEntry = memory.get(item.key);
+      const durable = !memoryEntry || Date.now() - memoryEntry.fetchedAt > PERSISTED_SNAPSHOT_MAX_AGE_MS ? persisted() : null;
+      const cached = await readEntry(item, PERSISTED_SNAPSHOT_MAX_AGE_MS);
+      if (cached) {
+        writeResult(item, cached.data);
+        if (Date.now() - cached.fetchedAt > FRESH_MS) void refreshComponent(item, ctx, env).catch(() => null);
+        return;
+      }
+      refreshing = refreshComponent(item, ctx, env);
+      const stored = (await (durable ?? persisted()))[persistedSnapshotKey(item.key) ?? ""];
+      if (stored && validSnapshot(item.kind, stored, item.url)
+        && Date.now() - Date.parse(stored.fetchedAt) <= PERSISTED_SNAPSHOT_MAX_AGE_MS) {
+        writeResult(item, stored);
+        memory.set(item.key, { data: stored, fetchedAt: Date.parse(stored.fetchedAt) });
+        return;
+      }
+    } finally {
+      if (--remainingCacheReads === 0) cachesReady();
     }
     const fresh = await refreshing;
     if (fresh) writeResult(item, fresh);
   });
   prewarmDefaultMenus(url, ctx, env);
   let timer: ReturnType<typeof setTimeout>;
-  await Promise.race([Promise.allSettled(work), pageReady, new Promise<void>((resolve) => { timer = setTimeout(resolve, FIRST_RENDER_MS); })]);
+  await Promise.race([Promise.allSettled(work), pageReady.then(() => cachedComponentsReady),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, FIRST_RENDER_MS); })]);
   clearTimeout(timer!);
   const snapshot = { ...result };
   const ledger = route === "/blocks" ? snapshot.blocks : route === "/transactions" ? snapshot.transactions : null;
@@ -367,6 +403,6 @@ export function completeExplorerBootstrap(route: string, data: ExplorerBootstrap
   if (route === "/blocks") return data.blocks != null;
   if (route === "/transactions") return data.transactions != null;
   if (route === "/service-nodes") return data.serviceNodes != null;
-  if (route === "/statistics") return data.serviceNodes != null && data.chain != null && data.quorums != null;
-  return route === "/" && data.serviceNodes != null && data.chain != null && data.quorums != null && data.blocks != null && data.transactions != null;
+  if (route === "/statistics") return data.serviceNodes != null;
+  return route === "/" && data.serviceNodes != null && data.blocks != null && data.transactions != null;
 }

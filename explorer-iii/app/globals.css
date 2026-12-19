@@ -1258,7 +1258,7 @@ body { font-size:20px; }
 .pulse-node:last-of-type .pulse-tooltip{right:-3px;left:auto;transform:translate(0,8px)}.pulse-node:last-of-type:hover .pulse-tooltip,.pulse-node:last-of-type:focus-visible .pulse-tooltip{transform:translate(0,0)}
 
 
-.service-nodes-page .staking-stats{grid-template-columns:.92fr .92fr 1.04fr 1.32fr .78fr 1fr}
+.service-nodes-page .staking-stats{grid-template-columns:.92fr .92fr 1.04fr 1.32fr 1fr}
 .service-nodes-page .staking-stats small{font-size:10.5px;line-height:1.25;letter-spacing:.11em;word-break:normal;overflow-wrap:normal;hyphens:none;text-wrap:balance}
 .service-nodes-page .staking-stats strong{font-size:22px}.service-nodes-page .staking-stats strong i,.service-nodes-page .staking-stats span{font-size:11.5px}
 
@@ -1337,6 +1337,7 @@ html {
   .nav-links a{flex:0 0 auto;min-height:44px;padding:14px 0 12px}.nav-links a:after{bottom:5px}
   .statistics-hero{gap:28px}.network-reactor{justify-self:center}
   .service-nodes-page .staking-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .service-nodes-page .staking-stats article:last-child{grid-column:1/-1!important;border-right:0!important;border-bottom:0!important}
   .section-heading{align-items:flex-start;gap:18px}.heading-actions{max-width:100%}
   .table-card,.decommissioned-live-table,.detail-output-table,.ring-members{overflow-x:auto;overscroll-behavior-x:contain}
   .table-card .table-head,.table-card .table-row{min-width:900px}
@@ -2856,8 +2857,6 @@ h1 em {
   50% { transform:translate3d(-12%,-6%,0) scale(1.14); opacity:.9; }
 }
 
-/* Mobile layout authority. */
-
 @media (max-width:600px) {
   html {
     scroll-padding-top:176px!important;
@@ -3237,7 +3236,6 @@ h1 em {
   }
 }
 
-/* Stake expiry estimates include remaining blocks and a separate UTC date. */
 .deregistered-table .table-head,.deregistered-table .table-row{grid-template-columns:1.8fr 1.4fr 1fr 1fr 1.4fr 1.8fr}
 .deregistered-table .table-head{min-height:66px;height:auto}
 .deregistered-table .table-head>*{overflow:visible;text-overflow:clip;white-space:normal;line-height:1.25}
@@ -3261,13 +3259,12 @@ input,button,select,textarea { font-synthesis:none; }
 .metrics strong,.staking-stats strong { font-size:26px!important; line-height:1.2!important; font-variant-numeric:tabular-nums; text-shadow:none!important; }
 .metrics article > span,.staking-stats article > span { font-size:12px!important; line-height:1.5!important; }
 .metrics strong i,.staking-stats strong i { font-size:12px!important; }
-.section-heading h2,.staking h2 { font-size:26px!important; line-height:1.25!important; font-weight:600!important; letter-spacing:-.02em!important; }
+.section-heading h2,.staking h2,.service-nodes-page .section-heading h1 { font-size:26px!important; line-height:1.25!important; font-weight:600!important; letter-spacing:-.02em!important; }
 .quorum-overview h3 { font-size:clamp(26px,3vw,38px)!important; line-height:1.2!important; }
 .quorum-overview > p { font-size:14px!important; line-height:1.6!important; }
 .privacy-panel h2 { font-size:clamp(30px,4vw,46px)!important; line-height:1.12!important; }
 .privacy-panel > div > p,.privacy-grid small { font-size:13px!important; line-height:1.6!important; }
 
-/* Headers and rows keep their existing columns and align to the same edges. */
 .table-head { font-size:12px!important; min-height:40px!important; height:auto!important; }
 .table-card .table-head,.decommissioned-live-table .table-head,
 .table-card .table-head > *,.decommissioned-live-table .table-head > *,
@@ -3321,7 +3318,6 @@ input,button,select,textarea { font-synthesis:none; }
 .pager,.page-navigation,.page-size-control { letter-spacing:0!important; }
 .service-node-search input,.awaiting-node,.awaiting-contributor { font-size:13px!important; }
 
-/* Full detail data remains readable and vertically dense. */
 .detail-page h2 { font-size:clamp(28px,3.2vw,42px)!important; line-height:1.15!important; }
 .detail-section dt,.detail-grid small,.input-summary dt { font-size:12px!important; line-height:1.4!important; letter-spacing:.025em!important; }
 .detail-section dd,.detail-section code,.detail-grid code,.detail-page .detail-grid code,.detail-value,.detail-output-row,.ring-row,.input-summary dd { font-size:13px!important; line-height:1.55!important; text-shadow:none!important; }
@@ -3332,7 +3328,6 @@ input,button,select,textarea { font-synthesis:none; }
 .detail-subheading h3 { font-size:23px!important; line-height:1.3!important; }
 .detail-page > p,.detail-page .detail-subheading > p,.unlock-estimate-note { font-size:12px!important; line-height:1.6!important; }
 
-/* Match legacy section-specific rules so every ledger uses the compact scale. */
 main .workspace-content .table-card .table-head {
   min-height:40px!important; height:auto!important; padding-block:7px!important;
 }
@@ -3410,7 +3405,6 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
 .ambient-one,.ambient-two { animation:jude-soft-light 24s ease-in-out infinite; }
 .ambient-two { animation-delay:-12s; }
 
-/* The logo stays crisp while its existing orbital frame moves slowly. */
 .holo-stage { animation:jude-holo-settle 14s ease-in-out infinite; }
 .holo-stage::before { filter:none; animation:jude-soft-light 16s ease-in-out infinite; }
 .holo-beam { filter:none; animation:jude-soft-light 18s ease-in-out infinite; }
@@ -3430,7 +3424,6 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
 .holo-scan { opacity:0; animation:none; }
 .holo-node { opacity:.72; box-shadow:0 0 7px rgba(62,255,190,.35); animation:none; }
 
-/* Preserve the original quorum radar and sampled data; soften decoration. */
 .quorum-sweep {
   background:conic-gradient(from 0deg,transparent 0 91%,rgba(79,255,199,.025) 95%,rgba(79,255,199,.12) 99%,transparent);
   opacity:.62;
@@ -3441,7 +3434,6 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
 .radar-core { box-shadow:0 0 24px rgba(57,255,190,.13),inset 0 0 20px rgba(86,255,207,.09); }
 .quorum-metrics article::after { opacity:0; animation:none; }
 
-/* Pause decorative motion while inspecting the original controls. */
 .hero:focus-within::before,.hero:focus-within::after,
 .privacy-hologram:hover .holo-stage,.privacy-hologram:hover .holo-orbit,
 .privacy-hologram:focus-within .holo-stage,.privacy-hologram:focus-within .holo-orbit,
@@ -3555,7 +3547,7 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
 .network-overview .metrics article > .trend, .network-overview .trend { color: var(--green) !important; }
 .network-overview .block-size-heading { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px !important; }
 .network-overview .metrics .block-size-ratio { color: var(--green) !important; font: 500 12px var(--font-geist-mono) !important; }
-.network-overview .metrics .block-size-value { font-size: 25px !important; }
+
 .network-overview .metrics .block-size-limit { color: var(--muted) !important; }
 .network-overview .metrics .block-size-caption { margin-top: 0 !important; }
 
@@ -3564,11 +3556,14 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
 .network-overview .overview-chain::after { background:linear-gradient(90deg,transparent,var(--green2),transparent)!important; opacity:.25; }
 .network-overview .overview-quorum { background:radial-gradient(ellipse at 50% 35%,rgba(36,231,162,.08),transparent 66%),linear-gradient(145deg,rgba(10,27,23,.96),rgba(5,13,12,.96))!important; }
 .network-overview .network-metrics { width:100%!important; display:grid!important; grid-template-columns:repeat(4,minmax(0,1fr))!important; gap:12px!important; margin:12px 0 0!important; border:0!important; padding:0!important; background:none!important; box-shadow:none!important; overflow:visible!important; }
-.network-overview .network-metrics > article { grid-column:auto!important; min-height:112px!important; margin:0!important; padding:14px 18px!important; border:1px solid var(--line-strong)!important; border-radius:10px!important; background:linear-gradient(145deg,rgba(10,27,23,.96),rgba(5,13,12,.96))!important; }
+.network-overview .network-metrics > article { grid-column:auto!important; display:flex!important; flex-direction:column; justify-content:center; align-items:flex-start; min-height:98px!important; margin:0!important; padding:16px 20px!important; border:1px solid var(--line-strong)!important; border-radius:10px!important; background:linear-gradient(145deg,rgba(10,27,23,.96),rgba(5,13,12,.96))!important; }
 .network-overview .network-metrics > article::before { display:none!important; }
-.network-overview .network-metrics strong { font-size:25px!important; margin:5px 0 4px!important; line-height:1.25!important; }
-.network-overview .network-metrics small { font-size:12px!important; letter-spacing:.02em!important; }
-.network-overview .network-metrics article > span { font-size:12px!important; line-height:1.5!important; }
+.network-overview .network-metrics strong { font-size:clamp(22px,2vw,26px)!important; margin:6px 0 0!important; line-height:1.25!important; }
+.network-overview .network-metrics small {
+  color:#afc7be!important; font:500 14px/1.4 var(--font-ui)!important;
+  text-transform:none!important; letter-spacing:normal!important;
+}
+
 .network-overview .quorum-node-health { width:100%!important; height:auto!important; min-height:0!important; flex-direction:row!important; flex-wrap:nowrap!important; padding:10px 0 0!important; margin:12px 0 0!important; gap:22px!important; border:0!important; border-top:1px solid var(--line)!important; background:transparent!important; }
 .network-overview .quorum-node-health strong { font-size:24px!important; }
 .network-overview .chain-height-primary strong { font-size:clamp(38px,4.2vw,62px)!important; }
@@ -3605,8 +3600,9 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
   .network-overview .interval-chart-scale { font-size:11px!important; }
   .network-overview .quorum-orbit-wrap { height:208px!important; margin-inline:-6px!important; }
   .network-overview .network-metrics { grid-template-columns:repeat(2,minmax(0,1fr))!important; gap:9px!important; }
-  .network-overview .network-metrics > article { min-height:110px!important; padding:12px!important; }
-  .network-overview .network-metrics strong { font-size:22px!important; }
+  .network-overview .network-metrics > article { min-height:88px!important; padding:13px 14px!important; }
+  .network-overview .network-metrics small { font-size:13px!important; }
+  .network-overview .network-metrics strong { font-size:clamp(18px,5.45vw,22px)!important; }
   .network-overview .quorum-node-health { gap:14px!important; }
   .network-overview .quorum-node-health strong { font-size:22px!important; }
 }
@@ -3618,7 +3614,6 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
   .network-overview .interval-bar { transition:none!important; }
 }
 
-/* The product name stays standard; the main statement carries the visual impact. */
 .hero.shell { padding-top:64px!important; padding-bottom:56px!important; }
 .hero .hero-product-title { margin:0 0 12px!important; color:var(--text-secondary); font-size:15px!important; line-height:1.5!important; letter-spacing:.055em!important; font-weight:600!important; }
 .hero .hero-statement { margin:0 0 24px!important; font-size:clamp(46px,7vw,88px)!important; line-height:1.04!important; letter-spacing:-.05em!important; font-weight:650!important; text-shadow:none!important; }
@@ -3631,7 +3626,6 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
   .hero .hero-statement { font-size:clamp(30px,7.8vw,46px)!important; line-height:1.1!important; letter-spacing:-.04em!important; margin-bottom:20px!important; }
 }
 
-/* Secondary visuals: scoped to Statistics and the detailed quorum section. */
 .statistics-page .network-reactor.stats-orbital {
   position:relative;
   display:block;
@@ -3821,7 +3815,6 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
   .quorum-section .quorum-summary-console::after { animation:none; }
 }
 
-/* Align the Statistics panels and keep the orbital labels clear of the value. */
 .statistics-page .statistics-hero { display:grid!important; grid-template-columns:minmax(0,1.15fr) minmax(300px,.85fr)!important; align-items:center!important; gap:32px!important; }
 .statistics-page .network-reactor.stats-orbital { display:block!important; transform:none!important; }
 .statistics-page .stats-orbital .stats-orbit-value strong { font-size:56px!important; line-height:1!important; font-weight:600!important; text-shadow:none!important; }
@@ -3910,7 +3903,6 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
 @media (max-width:600px) {
   .network-overview .overview-quorum h2 { font-size:16px!important; }
 }
-/* Retain the existing legend layout and column rules; refine only symbol and label clarity. */
 .tx-type-badge .tx-type-icon {
   display:block;
   flex:0 0 28px;
@@ -3962,12 +3954,10 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
   .tx-type-legend .tx-type-legend-items .tx-type-badge { min-height:58px!important; gap:7px!important; }
   .tx-type-legend .tx-type-legend-items .tx-type-badge b { line-height:1.4!important; }
 }
-/* Match the existing two-column phone layout so long labels remain complete. */
 @media(max-width:440px) {
   .tx-type-legend .tx-type-legend-items { grid-template-columns:repeat(2,minmax(0,1fr))!important; }
 }
 
-/* One restrained pagination control, consistently below each record list. */
 .table-pagination { display:flex; justify-content:flex-end; width:100%; min-width:0; margin:14px 0 0; }
 .table-pagination .pager { display:flex!important; align-items:center!important; justify-content:flex-end!important; flex-wrap:wrap!important; gap:10px!important; width:auto!important; max-width:100%; padding:0!important; margin:0!important; border:0!important; background:none!important; }
 .table-pagination .pager .page-navigation { display:flex!important; align-items:center!important; gap:3px!important; height:auto!important; min-height:38px!important; padding:3px!important; border:1px solid var(--line)!important; border-radius:10px!important; background:var(--panel)!important; box-shadow:inset 0 1px rgba(121,255,218,.035); }
@@ -4003,7 +3993,6 @@ main .workspace-content .deregistered-table .table-row { min-height:44px!importa
   .table-pagination .pager .page-navigation > button { transition:none!important; }
 }
 
-/* Two clear ETA lines without losing a height, duration or estimate. */
 main .workspace-content .unlock-detail-table .unlock-eta { display:grid!important; grid-template-columns:max-content max-content; align-items:baseline; justify-content:start; column-gap:12px!important; row-gap:6px!important; padding-block:6px!important; }
 main .workspace-content .unlock-detail-table .unlock-eta > .unlock-est-date { grid-column:1/-1; white-space:nowrap; color:var(--text-muted); }
 main .workspace-content .unlock-detail-table .table-row { min-height:62px!important; height:auto!important; padding-block:8px!important; }
@@ -4028,7 +4017,6 @@ main .workspace-content .deregistered-table .table-row { min-height:54px!importa
 }
 @media(prefers-reduced-motion:reduce) { .explorer-footer .footer-meta a { transition:none!important; } }
 
-/* A bundled variable font makes the type consistent across platforms. */
 @font-face {
   font-family:"Inter";
   src:url("/fonts/InterVariable.woff2") format("woff2");
@@ -4084,7 +4072,6 @@ main .workspace-content .table-card .table-head > *,
 .explorer-footer .footer-version b { color:var(--text-secondary); font-size:13px; font-weight:550; letter-spacing:.005em; font-variant-numeric:tabular-nums; }
 @media(prefers-reduced-motion:reduce) { .explorer-footer .footer-meta .footer-github { transition:none!important; } }
 
-/* Clear one-line Statistics title and consistent record rhythm. */
 .statistics-page .statistics-hero h1 { font-size:clamp(30px,4.3vw,58px)!important; white-space:nowrap; line-height:1.14!important; letter-spacing:-.04em!important; }
 .statistics-page .statistics-hero h1 em { display:inline!important; }
 .tx-type-legend .tx-type-legend-items { grid-template-columns:repeat(5,minmax(0,1fr))!important; gap:14px 18px!important; }
@@ -4112,12 +4099,10 @@ main .workspace-content .deregistered-table .unlock-eta small { line-height:1.4!
 
 .statistics-page .lifecycle-grid .lifecycle-count { font-family:var(--font-ui)!important; font-weight:550!important; letter-spacing:-.025em!important; }
 
-/* The product title belongs to the header; the hero keeps two concise supporting lines. */
 .nav .nav-product-title { display:block; min-width:0; margin:0!important; padding:0!important; color:var(--text)!important; font-family:var(--font-ui)!important; font-size:16px!important; line-height:1.25!important; letter-spacing:0!important; text-shadow:none!important; }
 .nav .nav-product-title b { display:block; margin:0; color:var(--text); font-size:16px!important; line-height:1.25!important; letter-spacing:.07em!important; font-weight:650!important; text-transform:uppercase; }
 .nav .nav-product-title > span { display:block; margin-top:4px; color:var(--text-secondary); font-size:12px!important; line-height:1.3!important; letter-spacing:0!important; font-weight:450; }
 .hero .hero-copy { max-width:100%; font-size:15px!important; margin-top:0!important; }
-/* Header text wraps fully; only record identifiers may use abbreviation. */
 main .workspace-content .table-card .table-head,
 main .workspace-content .decommissioned-live-table .table-head { height:auto!important; min-height:40px!important; align-items:center!important; }
 main .workspace-content .table-card .table-head > *,
@@ -4144,13 +4129,11 @@ main .workspace-content .decommissioned-live-table .table-row { column-gap:12px!
   .hero .hero-copy { font-size:14px!important; }
 }
 
-/* Optional lock columns exist only when an output has a real lock. */
 .detail-output-table.no-output-unlock .detail-output-head,
 .detail-output-table.no-output-unlock .detail-output-row { grid-template-columns:46px minmax(280px,1fr) minmax(140px,.32fr)!important; }
 
 @media(min-width:901px) and (max-width:1100px) { .nav .nav-links { gap:32px!important; } }
 
-/* Continuous orbital motion with exact dash periods and a steady data layer. */
 .statistics-page .stats-orbit-assembly { transform-box:view-box; transform-origin:50% 50%; animation:stats-orbit-suspend 8s ease-in-out infinite; }
 .statistics-page .stats-orbit-aura { animation:stats-aura-breathe 7s ease-in-out infinite; }
 .statistics-page .stats-orbit-flow { stroke-linecap:round; animation:stats-stream-primary 14s linear infinite; }
@@ -4178,7 +4161,6 @@ main .workspace-content .decommissioned-live-table .table-row { column-gap:12px!
   .statistics-page .stats-orbit-flow-secondary { animation:none!important; transform:none!important; }
 }
 
-/* Quorum members follow their ellipses; the central mark remains upright and still. */
 .network-overview:is(.connection-live,.connection-loading,.connection-offline) .quorum-orbit-visual.has-sample { animation:none!important; transform:none!important; }
 .network-overview .quorum-orbit-visual .orbit-member { transform:translate(var(--orbit-x),var(--orbit-y)); }
 .network-overview .quorum-orbit-visual .orbit-accent { stroke-dasharray:6 94!important; opacity:.92!important; }
@@ -4209,7 +4191,6 @@ main .workspace-content .decommissioned-live-table .table-row { column-gap:12px!
 .hero .privacy-note p { font-size:14px!important; line-height:1.6!important; }
 @media(max-width:700px) { .hero .privacy-note p { font-size:13.5px!important; } }
 
-/* Full-chain ledgers share the homepage records and detail interactions. */
 .ledger-page { min-height:62vh; padding-block:58px 38px; }
 .ledger-page-header { display:flex; align-items:flex-end; justify-content:space-between; gap:24px; margin-bottom:28px; }
 .ledger-page-header h1 { margin:0 0 12px; font-size:clamp(36px,5vw,62px); line-height:1.1; letter-spacing:-.04em; }
@@ -4239,3 +4220,30 @@ main .workspace-content .decommissioned-live-table .table-row { column-gap:12px!
 .nav-links:has([data-navigation-pending="true"]) > a.active::after { left:50%; right:50%; }
 .nav-links > a:has([data-navigation-pending="true"]) { color:var(--green2); }
 .nav-links > a:has([data-navigation-pending="true"])::after { left:0; right:0; }
+
+.detail-identifier { width:100%; max-width:100%; align-items:flex-start; }
+.detail-identifier .identifier-text { white-space:normal; overflow-wrap:anywhere; word-break:break-all; text-overflow:clip; }
+
+.section-link, .statistics-page .lifecycle-grid .section-link {
+  font:600 13px/1.3 var(--font-ui)!important;
+  letter-spacing:.055em!important;
+  color:#8ffbd5;
+  text-transform:uppercase;
+}
+.section-link:hover, .statistics-page .lifecycle-grid .section-link:hover { color:#baffea; }
+@media (max-width:850px) and (min-width:701px) {
+  .network-overview .network-metrics > article { padding-inline:12px!important; }
+  .network-overview .network-metrics small { font-size:13px!important; }
+  .network-overview .network-metrics strong { font-size:20px!important; }
+}
+@media (max-width:370px) {
+  .network-overview .network-metrics > article { padding-inline:10px!important; }
+  .network-overview .network-metrics small { font-size:12px!important; letter-spacing:-.02em!important; }
+  .section-link, .statistics-page .lifecycle-grid .section-link { font-size:12px!important; letter-spacing:.035em!important; }
+}
+
+.nav.shell::before { background:#050c0b; }
+@media (max-width:385px) {
+  .nav.shell .nav-links { grid-template-columns:.83fr 1.21fr .96fr; }
+  .nav.shell .nav-links > a { font-size:14px!important; }
+}

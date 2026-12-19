@@ -2,9 +2,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const NODES = (process.env.JUDECOIN_RPC_NODES || [
-  "http://node1.judecoin.com:16061",
+  "http://node1.judecoin.pro:16061",
+  "http://node2.judecoin.pro:16061",
   "http://node.judecoin.info:16061",
-  "http://67.230.167.187:16061",
 ].join(",")).split(",").map((value) => value.trim()).filter(Boolean);
 const NODE = NODES[0];
 const HEADER_CHUNK = Number(process.env.AUDIT_HEADER_CHUNK || 5000);

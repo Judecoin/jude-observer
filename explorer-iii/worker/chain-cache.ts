@@ -8,6 +8,7 @@ import { explorerPageSize } from "./pagination";
 import type { EdgeCache, ExecutionContext } from "./runtime-types";
 import { createChainResponse } from "./chain";
 import { noStoreResponse } from "./responses";
+import { boundedCacheOperation, bufferCacheResponse, restoreCacheResponse, type BufferedCacheResponse } from "./cache-io";
 
 function storedChainResponse(response: Response) {
   const headers = new Headers(response.headers);
@@ -34,29 +35,27 @@ function chainCacheKey(request: Request, url: URL) {
   return new Request(cacheUrl, { method: "GET" });
 }
 
-const pendingChainRefreshes = new WeakMap<EdgeCache, Map<string, Promise<Response>>>();
+const pendingChainRefreshes = new WeakMap<EdgeCache, Map<string, Promise<BufferedCacheResponse>>>();
 
 async function writeChainCache(cache: EdgeCache, cacheKey: Request, url: URL) {
   const response = await createChainResponse(url);
   if (!response.ok) return response;
   const stored = storedChainResponse(response);
   try {
-    const [next, current] = await Promise.all([
+    const [next, current] = await boundedCacheOperation(() => Promise.all([
       stored.clone().json() as Promise<{ network?: { height?: number }; pendingDetails?: boolean }>,
       cache.match(cacheKey),
-    ]);
+    ]));
     if (current) {
-      const previous = await current.clone().json() as { network?: { height?: number }; pendingDetails?: boolean };
+      const previous = await boundedCacheOperation(() => current.clone().json()) as { network?: { height?: number }; pendingDetails?: boolean };
       if (Number.isInteger(previous.network?.height)
         && (Number(previous.network?.height) > Number(next.network?.height)
           || (previous.network?.height === next.network?.height && !previous.pendingDetails && next.pendingDetails))) {
         return noStoreResponse(current);
       }
     }
-    await cache.put(cacheKey, stored.clone());
-  } catch {
-    // Cache failures must not block fresh data.
-  }
+    await boundedCacheOperation(() => cache.put(cacheKey, stored.clone()));
+  } catch (cacheError) { void cacheError; }
   return noStoreResponse(stored);
 }
 
@@ -71,10 +70,10 @@ async function refreshChainCache(cache: EdgeCache, cacheKey: Request, url: URL) 
   const pendingKey = `${cacheKey.url}|${Number.isInteger(requestedTip) && requestedTip >= 0 ? requestedTip : "any"}`;
   let pending = pendingForCache.get(pendingKey);
   if (!pending) {
-    pending = writeChainCache(cache, cacheKey, url).finally(() => pendingForCache.delete(pendingKey));
+    pending = writeChainCache(cache, cacheKey, url).then(bufferCacheResponse).finally(() => pendingForCache.delete(pendingKey));
     pendingForCache.set(pendingKey, pending);
   }
-  return (await pending).clone();
+  return restoreCacheResponse(await pending);
 }
 
 export async function cachedChainResponse(request: Request, url: URL, ctx: ExecutionContext) {
@@ -84,7 +83,8 @@ export async function cachedChainResponse(request: Request, url: URL, ctx: Execu
   const cacheKey = chainCacheKey(request, url);
   let cached: Response | undefined;
   try {
-    cached = await cache.match(cacheKey);
+    cached = await boundedCacheOperation(() => cache.match(cacheKey));
+    if (cached) cached = restoreCacheResponse(await bufferCacheResponse(cached));
   } catch {
     return createChainResponse(url);
   }
@@ -93,19 +93,18 @@ export async function cachedChainResponse(request: Request, url: URL, ctx: Execu
     const createdAt = Number(cached.headers.get(CHAIN_CACHE_CREATED_HEADER) || 0);
     const age = Math.max(0, Date.now() - createdAt);
     const requestedTip = Number.parseInt(url.searchParams.get("tip") || "", 10);
-    const snapshot = await cached.clone().json().catch(() => null) as { network?: { height?: number }; pendingDetails?: boolean; headerOnly?: boolean } | null;
+    const snapshot = await boundedCacheOperation(() => cached!.clone().json()).catch(() => null) as { network?: { height?: number }; pendingDetails?: boolean; headerOnly?: boolean } | null;
+    if (!snapshot) cached = undefined;
     let reachesMinimumHeight = true;
     if (Number.isInteger(requestedTip) && requestedTip >= 0) {
       reachesMinimumHeight = Number.isInteger(snapshot?.network?.height)
         && Number(snapshot?.network?.height) >= requestedTip;
     }
-    if (createdAt > 0 && age <= CHAIN_CACHE_FRESH_MS && reachesMinimumHeight) return noStoreResponse(cached);
-    // A full-detail retry should receive the recovered same-height records,
-    // rather than another partial response followed by one more polling delay.
+    if (cached && createdAt > 0 && age <= CHAIN_CACHE_FRESH_MS && reachesMinimumHeight) return noStoreResponse(cached);
     const incompleteFullSnapshot = url.searchParams.get("overview") !== "1"
       && (snapshot?.pendingDetails === true || snapshot?.headerOnly === true);
-    if (createdAt > 0 && age <= CHAIN_CACHE_STALE_MS && reachesMinimumHeight && !incompleteFullSnapshot) {
-      ctx.waitUntil(refreshChainCache(cache, cacheKey, url).then(() => undefined));
+    if (cached && createdAt > 0 && age <= CHAIN_CACHE_STALE_MS && reachesMinimumHeight && !incompleteFullSnapshot) {
+      ctx.waitUntil(refreshChainCache(cache, cacheKey, url).then(() => undefined).catch(() => undefined));
       return noStoreResponse(cached);
     }
   }

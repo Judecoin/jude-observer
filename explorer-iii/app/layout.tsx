@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "./explorer/components/network-health.css";
+import "./explorer/components/node-tools.css";
 
 export const metadata: Metadata = {
   title: "Judecoin Blockchain Explorer",

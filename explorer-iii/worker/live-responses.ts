@@ -27,7 +27,7 @@ import {
   QUORUM_CACHE_CREATED_HEADER,
 } from "./constants";
 
-async function createServiceNodesLiveResponse(url: URL) {
+export async function createServiceNodesLiveResponse(url: URL) {
   try {
     const requestedTip = Number.parseInt(url.searchParams.get("tip") || "", 10);
     return noStoreJson(await serviceNodesLiveSnapshot(requestedTip));
@@ -39,7 +39,7 @@ async function createServiceNodesLiveResponse(url: URL) {
   }
 }
 
-async function createNetworkLiveResponse() {
+export async function createNetworkLiveResponse() {
   try {
     return noStoreJson(await networkPreviewSnapshot());
   } catch (error) {
@@ -50,7 +50,7 @@ async function createNetworkLiveResponse() {
   }
 }
 
-async function createTransactionPoolLiveResponse() {
+export async function createTransactionPoolLiveResponse() {
   try {
     return noStoreJson(await transactionPoolSnapshot());
   } catch (error) {
@@ -61,7 +61,7 @@ async function createTransactionPoolLiveResponse() {
   }
 }
 
-async function createQuorumLiveResponse(url: URL) {
+export async function createQuorumLiveResponse(url: URL) {
   try {
     const quorumPage = requestedQuorumPage(url);
     const pageSize = explorerPageSize(url.searchParams.get("pageSize"));

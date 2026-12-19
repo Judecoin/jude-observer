@@ -119,7 +119,8 @@ async function liveCacheHarness() {
     async put(request, response) { stored.set(request.url, response.clone()); },
   };
   const responses = await loadModule("../worker/responses.ts", ["noStoreResponse"]);
-  const functions = await loadModule("../worker/live-cache.ts", ["cachedLiveResponse"], { caches: { default: cache }, ...responses });
+  const cacheIo = await loadModule("../worker/cache-io.ts", ["boundedCacheOperation", "bufferCacheResponse", "restoreCacheResponse"]);
+  const functions = await loadModule("../worker/live-cache.ts", ["cachedLiveResponse"], { caches: { default: cache }, ...responses, ...cacheIo });
   const policy = { path: "/api/service-nodes-live", freshMs: 5_000, staleMs: 300_000, ttlSeconds: 600, createdHeader: "x-created" };
   return { stored, request: (create, minimumHeight) => functions.cachedLiveResponse(new URL("https://explorer.test/api/service-nodes-live"), { ...policy, minimumHeight }, create, { waitUntil() {} }) };
 }

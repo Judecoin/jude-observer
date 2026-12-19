@@ -27,7 +27,7 @@ test("isolates quorum cache tips and fails over semantic RPC errors", async () =
     rpcCalls += 1;
     const hostname = new URL(url).hostname;
     rpcCallsByNode.set(hostname, (rpcCallsByNode.get(hostname) || 0) + 1);
-    if (hostname === "node1.judecoin.com") {
+    if (hostname === "node1.judecoin.pro") {
       semanticFailures += 1;
       return new Response(JSON.stringify({ result: { status: "BUSY", untrusted: true, quorums: [] } }), {
         status: 200,
@@ -83,9 +83,9 @@ test("isolates quorum cache tips and fails over semantic RPC errors", async () =
     assert.equal(latest.records[0].workers.length, 50);
     assert.equal(rpcCalls, 9);
     assert.equal(semanticFailures, 3);
-    assert.equal(rpcCallsByNode.get("node1.judecoin.com"), 3);
+    assert.equal(rpcCallsByNode.get("node1.judecoin.pro"), 3);
+    assert.equal(rpcCallsByNode.get("node2.judecoin.pro"), 3);
     assert.equal(rpcCallsByNode.get("node.judecoin.info"), 3);
-    assert.equal(rpcCallsByNode.get("67.230.167.187"), 3);
 
     for (let index = 0; index < background.length; index++) await background[index];
     const callsBeforeInvalidRequests = rpcCalls;

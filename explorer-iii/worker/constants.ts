@@ -1,9 +1,9 @@
 
 
 export const JUDECOIN_RPC_NODES = [
-  "http://node1.judecoin.com:16061",
+  "http://node1.judecoin.pro:16061",
+  "http://node2.judecoin.pro:16061",
   "http://node.judecoin.info:16061",
-  "http://67.230.167.187:16061",
 ] as const;
 
 export const JUDECOIN_EMISSION_API = "https://www.judeblock.net/api/emission";
@@ -60,6 +60,4 @@ export const RPC_CACHE_MAX_ENTRIES = 200;
 
 export const RPC_CACHE_TTL_MS = 3_000;
 
-// Give the recently successful node a head start without making every reader
-// wait for its full timeout before another public node is tried.
 export const RPC_FAILOVER_DELAY_MS = 350;

@@ -94,16 +94,16 @@ test("a verified empty ledger remains one page with both directions disabled", (
   }
 });
 
-test("unverified totals show loading or unavailable without inventing a page count", () => {
+test("unverified totals keep a quiet placeholder or meaningful error without inventing a page count", () => {
   for (const label of ["Blocks", "Transactions"]) {
     for (const fixture of [
-      { loading: true, error: "", expected: "Awaiting data" },
+      { loading: true, error: "", expected: "—" },
       { loading: false, error: "Transaction history is unavailable", expected: "Unavailable" },
     ]) {
       const rendered = renderPager(label, { totalPages: null, data: null, ...fixture });
       assert.equal(text(rendered.status), fixture.expected);
       assert.equal(rendered.status.props["aria-live"], "polite");
-      assert.doesNotMatch(text(rendered.status), /Page|\bof\b|—|NaN|Infinity/);
+      assert.doesNotMatch(text(rendered.status), /Page|\bof\b|Awaiting|NaN|Infinity/);
       assert.equal(rendered.previous.props.disabled, true);
       assert.equal(rendered.next.props.disabled, true);
     }

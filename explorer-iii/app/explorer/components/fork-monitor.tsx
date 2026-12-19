@@ -70,7 +70,7 @@ export function ForkMonitor({ embedded = false, summaryOnly = false, network, se
 
       <div className="fork-dashboard">
         <div className="fork-activation">
-          <div className="fork-number-heading"><span>{"ACTIVATION BLOCK"}</span><button type="button" className="fork-height" disabled={!heightReached} onClick={() => openBlock(activationHeight)} title={heightReached ? "Inspect the activation block" : "Block has not been produced yet"}>{compact(activationHeight)}{heightReached && <span aria-hidden="true">{" ↗"}</span>}</button></div>
+          <div className="fork-number-heading"><span>{"ACTIVATION BLOCK"}</span><button type="button" className="fork-height" disabled={!heightReached} onClick={() => openBlock(activationHeight)} title={heightReached ? "Inspect the activation block" : "Block has not been produced yet"}>{compact(activationHeight)}{heightReached && <span aria-hidden="true">{" →"}</span>}</button></div>
           <dl className="fork-chain-facts">
             <div><dt>{activated ? "Blocks since activation" : "Blocks remaining"}</dt><dd>{network ? compact(activated ? Math.max(0, network.height - activationHeight) : remaining!) : "—"}</dd></div>
             <div><dt>{"Live protocol"}</dt><dd>{network ? `v${network.hardFork}` : "—"}<span>{fork?.targetProtocol && !activated ? ` → v${fork.targetProtocol}` : ""}</span></dd></div>
@@ -91,7 +91,7 @@ export function ForkMonitor({ embedded = false, summaryOnly = false, network, se
         </div>
       </div>
 
-      {summaryOnly ? <a className="fork-details-link" href="/statistics#network-upgrade"><span>{"Upgrade details & records"}</span><span>{"View statistics →"}</span></a> : <details className="fork-details">
+      {summaryOnly ? <a className="fork-details-link" href="/statistics#network-upgrade"><span>{"Upgrade details & records"}</span><span className="section-link">{"VIEW STATISTICS →"}</span></a> : <details className="fork-details">
         <summary><span>{"Node versions"}</span><span className="fork-summary-count">{readiness ? `${compact(readiness.eligibleTotal)} registered nodes` : "Awaiting observation"}<span aria-hidden="true">{" +"}</span></span></summary>
         <div className="fork-details-content">
           {readiness && <div className="fork-version-list" aria-label="Node software version distribution">{[...readiness.versions, ...(readiness.unknown ? [{ version: "Unknown", count: readiness.unknown }] : [])].map((entry) => <span key={entry.version}><code>{entry.version === "Unknown" ? "Unknown version" : `v${entry.version}`}</code><b>{compact(entry.count)}</b></span>)}</div>}
@@ -99,7 +99,7 @@ export function ForkMonitor({ embedded = false, summaryOnly = false, network, se
           <div className="fork-node-table">
             <div className="fork-node-head" aria-hidden="true"><span>{"NODE PUBLIC KEY"}</span><span>{"VERSION"}</span><span>{"UPGRADE STATUS"}</span><span /></div>
             <div className="fork-node-list" role="region" aria-label="Node upgrade records">
-              {rows.map((node) => <div key={node.publicKey} role="button" tabIndex={0} className="fork-node-record notranslate" translate="no" onClick={() => openServiceNode(node.publicKey)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openServiceNode(node.publicKey); } }} aria-label={`Open Service Node ${node.publicKey}`}><IdentifierCell className="fork-node-key" value={node.publicKey} label="Service Node public key" /><span className="fork-node-version">{upgradeVersionStatus(node.version) === "unknown" ? "Unknown" : `v${node.version}`}</span><b className={`fork-node-state ${upgradeVersionStatus(node.version)}`}><i aria-hidden="true" />{upgradeVersionStatus(node.version) === "upgraded" ? "Upgraded" : upgradeVersionStatus(node.version) === "pending" ? "Older version" : "Unreported"}</b><span className="fork-node-open" aria-hidden="true">↗</span></div>)}
+              {rows.map((node) => <div key={node.publicKey} role="button" tabIndex={0} className="fork-node-record notranslate" translate="no" onClick={() => openServiceNode(node.publicKey)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openServiceNode(node.publicKey); } }} aria-label={`Open Service Node ${node.publicKey}`}><IdentifierCell className="fork-node-key" value={node.publicKey} label="Service Node public key" /><span className="fork-node-version">{upgradeVersionStatus(node.version) === "unknown" ? "Unknown" : `v${node.version}`}</span><b className={`fork-node-state ${upgradeVersionStatus(node.version)}`}><i aria-hidden="true" />{upgradeVersionStatus(node.version) === "upgraded" ? "Upgraded" : upgradeVersionStatus(node.version) === "pending" ? "Older version" : "Unreported"}</b><span className="fork-node-open" aria-hidden="true">→</span></div>)}
               {serviceNodes && rows.length === 0 && <p className="fork-list-empty">{filter === "pending" && serviceNodes.total > 0 ? "All reported nodes meet the target software version." : "No registered nodes in this observation."}</p>}
               {!serviceNodes && <p className="fork-list-empty">{"Node versions will appear after a verified observation."}</p>}
             </div>

@@ -4,14 +4,18 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 
-async function sourceWithoutImports(path) {
+async function sourceWithoutImports(path, name) {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
   const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  return ast.statements.filter((statement) => !ts.isImportDeclaration(statement)).map((statement) => statement.getFullText(ast)).join("\n");
+  return ast.statements.filter((statement) => !ts.isImportDeclaration(statement) && (!name || statement.name?.text === name))
+    .map((statement) => statement.getFullText(ast)).join("\n");
 }
 
 const compiled = ts.transpileModule([
+  await sourceWithoutImports("../worker/rpc.ts", "trustedMainnetInfo"),
+  await sourceWithoutImports("../worker/transaction-extra.ts"),
   await sourceWithoutImports("../worker/transactions.ts"),
+  await sourceWithoutImports("../worker/chain-details.ts"),
   await sourceWithoutImports("../worker/ledger.ts"),
   await sourceWithoutImports("../worker/routes/block.ts"),
   "module.exports = { transactionsPageResponse, blocksPageResponse, blockResponse };",
@@ -20,7 +24,7 @@ const compiled = ts.transpileModule([
 const hash = (id) => BigInt(id).toString(16).padStart(64, "0");
 const pageUrl = (kind, cursor = null, pageSize = 5, extra = "") => new URL(`https://explorer.example/api/${kind}?pageSize=${pageSize}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}${extra}`);
 
-function harness({ height = 12, transactions = new Map(), mutateHeaders, mutateTransactions, mutateInfo, blockHashes } = {}) {
+function harness({ height = 12, transactions = new Map(), mutateHeaders, mutateTransactions, mutateInfo, blockHashes, blockHeaderOverrides = {} } = {}) {
   let tip = height;
   let anchorChanged = false;
   let failTransactions = false;
@@ -45,21 +49,21 @@ function harness({ height = 12, transactions = new Map(), mutateHeaders, mutateT
   async function rpc(method, params) {
     calls.push({ method, params });
     if (method === "get_block") {
-      const blockHeight = Number(params.height);
+      const blockHeight = params.hash ? Number(BigInt("0x" + params.hash)) - 1_000_000 : Number(params.height);
       const parsed = { miner_tx: { vin: [{ gen: { height: blockHeight } }], vout: [] } };
       if (blockHashes !== "omitted") parsed.tx_hashes = blockHashes ?? transactions.get(blockHeight) ?? [];
-      return { node: "https://node.example", data: { result: { status: "OK", block_header: header(blockHeight), json: JSON.stringify(parsed) } } };
+      return { node: "https://node.example", data: { result: { status: "OK", untrusted: false, block_header: { ...header(blockHeight), ...blockHeaderOverrides }, json: JSON.stringify(parsed) } } };
     }
     assert.equal(method, "get_block_headers_range");
     const headers = [];
     for (let blockHeight = params.start_height; blockHeight <= params.end_height; blockHeight += 1) headers.push(header(blockHeight));
-    return { node: "https://node.example", data: { result: { status: "OK", headers: mutateHeaders ? mutateHeaders(headers, calls.length, params) : headers } } };
+    return { node: "https://node.example", data: { result: { status: "OK", untrusted: false, headers: mutateHeaders ? mutateHeaders(headers, calls.length, params) : headers } } };
   }
   async function fetchRpc(path, init) {
     calls.push({ path, init });
     if (path === "/get_info") {
       infoReads++;
-      const info = { status: "OK", height: tip + 1, mainnet: true, top_block_hash: header(tip).hash,
+      const info = { status: "OK", height: tip + 1, mainnet: true, nettype: "mainnet", untrusted: false, top_block_hash: header(tip).hash,
         tx_count: [...transactions].reduce((sum, [blockHeight, hashes]) => sum + (blockHeight <= tip ? hashes.length : 0), 0) };
       return { node: "https://node.example", data: mutateInfo ? mutateInfo(info, infoReads) : info };
     }
@@ -79,6 +83,9 @@ function harness({ height = 12, transactions = new Map(), mutateHeaders, mutateT
   const testModule = { exports: {} };
   vm.runInNewContext(compiled, {
     module: testModule, exports: testModule.exports, console, URL, Response, btoa, atob,
+    hedgedRpcSource: (load) => load("https://node.example", new AbortController().signal),
+    cachedRpcResult: (_key, read) => read(),
+    jsonRpcNode: (node, _signal, method, params) => { assert.equal(node, "https://node.example"); return rpc(method, params); },
     cachedJsonRpc: rpc, jsonRpc: rpc, cachedRpcFetch: fetchRpc, rpcFetch: fetchRpc,
     rpcFetchNode: (node, path, init) => { assert.equal(node, "https://node.example"); return fetchRpc(path, init); },
     explorerPageSize: (raw) => Number(raw), json: (data, status = 200) => Response.json(data, { status }),
@@ -283,6 +290,37 @@ test("block details expose validated regular transaction hashes, preserving unkn
   assert.deepEqual(empty.transactionHashes, []);
 });
 
+test("orphaned block details never show main-chain confirmations", async () => {
+  for (const depth of [0, 12]) {
+    const response = await harness({ blockHeaderOverrides: { orphan_status: true, depth } }).blockDetail(12);
+    assert.equal(response.status, 200);
+    const block = await response.json();
+    assert.equal(block.orphan, true);
+    assert.equal(block.confirmations, 0);
+  }
+  const confirmed = await (await harness({ height: 24, blockHeaderOverrides: { orphan_status: false, depth: 12 } }).blockDetail(12)).json();
+  assert.equal(confirmed.orphan, false);
+  assert.equal(confirmed.confirmations, 13);
+  assert.equal(confirmed.tipHeight, 24);
+  assert.equal(confirmed.tipHash, hash(1_000_024));
+});
+
+test("a block with a conflicting or untrusted tip has no known confirmation count", async () => {
+  for (const overrides of [
+    { blockHeaderOverrides: { depth: 12 } },
+    { mutateInfo: (info) => ({ ...info, untrusted: true }) },
+    { mutateInfo: (info) => ({ ...info, top_block_hash: hash(777) }) },
+    { mutateInfo: (info) => ({ ...info, height: 12 }) },
+    { mutateInfo: () => { throw new Error("tip unavailable"); } },
+  ]) {
+    const data = await (await harness(overrides).blockDetail(12)).json();
+    assert.equal(data.confirmations, null);
+    assert.equal(data.hash, hash(1_000_012));
+  }
+  const mismatch = await harness({ blockHeaderOverrides: { height: 10 } }).blockDetail(12);
+  assert.equal(mismatch.status, 502);
+});
+
 test("verified transaction totals and positions remain pinned as the current tip advances", async () => {
   const transactions = new Map([[12, Array.from({ length: 10 }, (_, index) => hash(index + 1))]]);
   const source = harness({ transactions });
@@ -415,4 +453,35 @@ test("a forged small cursor total cannot truncate visibly remaining transactions
   const response = await source.request("transactions", cursor);
   assert.equal(response.status, 503);
   assert.equal((await response.json()).nextCursor, undefined);
+});
+
+test("omitted Core hash lists resume the same ledger cursor within the lookup budget", async () => {
+  const expected = Array.from({ length: 19 }, (_, i) => hash(i + 1));
+  const source = harness({ height: 30, transactions: new Map(expected.map((tx, i) => [30 - i, [tx]])),
+    mutateHeaders: (headers) => headers.map((header) => ({ ...header, tx_hashes: undefined })) });
+  const first = await (await source.request("transactions", null, 20)).json();
+  assert.equal(first.scanLimited, true);
+  assert.equal(first.rows.length, 12);
+  assert.equal(first.scannedBlocks, 12);
+  assert.equal(source.calls.filter((call) => call.method === "get_block").length, 12);
+  const second = await (await source.request("transactions", first.nextCursor, 20)).json();
+  assert.equal(second.position, 12);
+  assert.deepEqual([...first.rows, ...second.rows].map((row) => row.hash), expected);
+  assert.equal(second.hasMore, false);
+  const blocks = await (await source.request("blocks")).json();
+  assert.equal(blocks.rows[0].fee, 2);
+  assert.equal(blocks.rows[0].outputs, 3);
+  assert.equal(blocks.pendingDetails, undefined);
+});
+
+test("unverified lookup results never advance transaction cursors or imply a zero block fee", async () => {
+  const source = harness({ transactions: new Map([[12, [hash(1)]]]), blockHeaderOverrides: { hash: hash(777) },
+    mutateHeaders: (headers) => headers.map((header) => ({ ...header, tx_hashes: undefined })) });
+  const failed = await source.request("transactions");
+  assert.equal(failed.status, 503);
+  assert.equal((await failed.json()).nextCursor, undefined);
+  const blocks = await (await source.request("blocks")).json();
+  assert.equal(blocks.pendingDetails, true);
+  assert.equal(blocks.rows[0].fee, null);
+  assert.equal(blocks.rows[0].reward, null);
 });

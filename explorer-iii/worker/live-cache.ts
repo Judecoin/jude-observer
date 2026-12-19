@@ -1,5 +1,6 @@
 import type { EdgeCache, ExecutionContext } from "./runtime-types";
 import { noStoreResponse } from "./responses";
+import { boundedCacheOperation, bufferCacheResponse, restoreCacheResponse, type BufferedCacheResponse } from "./cache-io";
 
 type LiveCachePolicy = {
   path: string;
@@ -10,7 +11,7 @@ type LiveCachePolicy = {
   minimumHeight?: number;
 };
 
-const pendingLiveRefreshes = new WeakMap<EdgeCache, Map<string, Promise<Response>>>();
+const pendingLiveRefreshes = new WeakMap<EdgeCache, Map<string, Promise<BufferedCacheResponse>>>();
 
 function storedLiveResponse(response: Response, policy: LiveCachePolicy) {
   const headers = new Headers(response.headers);
@@ -28,21 +29,19 @@ async function writeLiveCache(cache: EdgeCache, cacheKey: Request, policy: LiveC
   if (!response.ok) return response;
   const stored = storedLiveResponse(response, policy);
   try {
-    const [nextSnapshot, current] = await Promise.all([
+    const [nextSnapshot, current] = await boundedCacheOperation(() => Promise.all([
       stored.clone().json().catch(() => null) as Promise<{ height?: number } | null>,
       cache.match(cacheKey).catch(() => undefined),
-    ]);
+    ]));
     if (current && Number.isInteger(nextSnapshot?.height)) {
-      const currentSnapshot = await current.clone().json().catch(() => null) as { height?: number } | null;
+      const currentSnapshot = await boundedCacheOperation(() => current.clone().json().catch(() => null)) as { height?: number } | null;
       if (Number.isInteger(currentSnapshot?.height)
         && Number(currentSnapshot?.height) > Number(nextSnapshot?.height)) {
         return noStoreResponse(current);
       }
     }
-    await cache.put(cacheKey, stored.clone());
-  } catch {
-    // Cache failures must not block fresh data.
-  }
+    await boundedCacheOperation(() => cache.put(cacheKey, stored.clone()));
+  } catch (cacheError) { void cacheError; }
   return noStoreResponse(stored);
 }
 
@@ -52,14 +51,13 @@ async function refreshLiveCache(cache: EdgeCache, cacheKey: Request, policy: Liv
     pendingForCache = new Map();
     pendingLiveRefreshes.set(cache, pendingForCache);
   }
-  // A reader requiring a newer height must not join an older in-flight load.
   const key = `${cacheKey.url}|${policy.minimumHeight ?? "any"}`;
   let pending = pendingForCache.get(key);
   if (!pending) {
-    pending = writeLiveCache(cache, cacheKey, policy, create).finally(() => pendingForCache.delete(key));
+    pending = writeLiveCache(cache, cacheKey, policy, create).then(bufferCacheResponse).finally(() => pendingForCache.delete(key));
     pendingForCache.set(key, pending);
   }
-  return (await pending).clone();
+  return restoreCacheResponse(await pending);
 }
 
 export async function cachedLiveResponse(url: URL, policy: LiveCachePolicy, create: () => Promise<Response>, ctx: ExecutionContext) {
@@ -68,7 +66,8 @@ export async function cachedLiveResponse(url: URL, policy: LiveCachePolicy, crea
   const cacheKey = new Request(`${url.origin}${policy.path}`, { method: "GET" });
   let cached: Response | undefined;
   try {
-    cached = await cache.match(cacheKey);
+    cached = await boundedCacheOperation(() => cache.match(cacheKey));
+    if (cached) cached = restoreCacheResponse(await bufferCacheResponse(cached));
   } catch {
     return create();
   }
@@ -78,16 +77,17 @@ export async function cachedLiveResponse(url: URL, policy: LiveCachePolicy, crea
     let reachesMinimumHeight = true;
     if (Number.isInteger(policy.minimumHeight) && Number(policy.minimumHeight) >= 0) {
       try {
-        const snapshot = await cached.clone().json() as { height?: number };
+        const snapshot = await boundedCacheOperation(() => cached!.clone().json()) as { height?: number };
         reachesMinimumHeight = Number.isInteger(snapshot.height)
           && Number(snapshot.height) >= Number(policy.minimumHeight);
       } catch {
+        cached = undefined;
         reachesMinimumHeight = false;
       }
     }
-    if (createdAt > 0 && age <= policy.freshMs && reachesMinimumHeight) return noStoreResponse(cached);
-    if (createdAt > 0 && age <= policy.staleMs && reachesMinimumHeight) {
-      ctx.waitUntil(refreshLiveCache(cache, cacheKey, policy, create).then(() => undefined));
+    if (cached && createdAt > 0 && age <= policy.freshMs && reachesMinimumHeight) return noStoreResponse(cached);
+    if (cached && createdAt > 0 && age <= policy.staleMs && reachesMinimumHeight) {
+      ctx.waitUntil(refreshLiveCache(cache, cacheKey, policy, create).then(() => undefined).catch(() => undefined));
       return noStoreResponse(cached);
     }
   }

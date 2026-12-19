@@ -1,7 +1,7 @@
 import { useId, type CSSProperties, type KeyboardEvent } from "react";
 import type { ChainSnapshot, ServiceNodesSnapshot } from "../../explorer-types";
+import { JUDE_CORE_VERSION } from "../constants";
 import { age, bytes, compact, difficulty } from "../formatters";
-import { JUDE_RELEASE_VERSION } from "../constants";
 import { getBlockIntervals, getIntervalPlot, quorumMemberPositions } from "../network-visual-model";
 
 export type NetworkOverviewProps = {
@@ -23,6 +23,13 @@ function activateWithKeyboard(event: KeyboardEvent<SVGGElement>, activate: () =>
   }
 }
 
+export function consensusLabel(network: NetworkOverviewProps["network"]) {
+  if (!network) return "—";
+  if (network.fork?.phase === "activated" && network.hardFork >= 17) return "Pure PoS";
+  if (network.hardFork >= 17 || network.height >= 882_300) return "Verifying";
+  return `Protocol v${network.hardFork}`;
+}
+
 export function NetworkOverview({ network, serviceNodes, snapshot, latestQuorum, connection, displayNow, blockPage, openBlock, openServiceNode }: NetworkOverviewProps) {
   const orbitId = useId().replace(/:/g, "");
   const selectedSnapshot = snapshot?.pagination.blockPage === blockPage ? snapshot : null;
@@ -32,11 +39,9 @@ export function NetworkOverview({ network, serviceNodes, snapshot, latestQuorum,
   const validatorMembers = quorumMemberPositions(latestQuorum?.validators ?? [], "validator");
   const workerMembers = quorumMemberPositions(latestQuorum?.workers ?? [], "worker");
   const activeRatio = serviceNodes && serviceNodes.total > 0 ? (serviceNodes.active / serviceNodes.total) * 100 : null;
-  const verifiedStatus = !network ? "Awaiting snapshot" : connection === "live" ? "Live snapshot" : connection === "loading" ? "Updating snapshot" : "Last snapshot";
 
   return (
     <section className={`network-overview shell connection-${connection}`} id="network" aria-label="Judecoin network overview" aria-busy={connection === "loading"}>
-      <span className="sr-only" role="status" aria-live="polite">{verifiedStatus}</span>
       <div className="network-bento">
         <article className="overview-chain">
           <div className="chain-height-line">
@@ -57,14 +62,14 @@ export function NetworkOverview({ network, serviceNodes, snapshot, latestQuorum,
                 </div>
               </div>
               <div className="interval-chart-scale notranslate" translate="no"><span>{`#${compact(plot.bars[0].previousHeight)}`}</span><span>{`#${compact(plot.bars[plot.bars.length - 1].height)}`}</span></div>
-            </> : <div className="interval-empty"><span aria-hidden="true">{"—"}</span><p>{selectedSnapshot ? "This page has no consecutive timestamp pairs." : "Block intervals appear after this page is verified."}</p></div>}
+            </> : <div className="interval-empty"><span aria-hidden="true">{"—"}</span>{selectedSnapshot && <p>No consecutive block intervals in this range.</p>}</div>}
           </div>
         </article>
 
         <article className="overview-quorum">
-          <header className="overview-card-heading"><h2>{"Service Node Testing Quorum"}</h2><span className="quorum-sample-height notranslate" translate="no">{latestQuorum ? `Block ${compact(latestQuorum.height)}` : "Awaiting sample"}</span></header>
+          <header className="overview-card-heading"><h2>{"Service Node Testing Quorum"}</h2><span className="quorum-sample-height notranslate" translate="no">{latestQuorum ? `Block ${compact(latestQuorum.height)}` : "—"}</span></header>
           <div className="quorum-orbit-wrap">
-            <svg className={`quorum-orbit-visual${latestQuorum ? " has-sample" : " empty"}`} viewBox="0 0 440 270" role="group" aria-label={latestQuorum ? `Service Node Testing quorum at block ${latestQuorum.height}: ${validatorMembers.length} validators and ${workerMembers.length} nodes under test. Elliptical positions show membership only.` : "No verified Service Node Testing quorum sample."}>
+            <svg className={`quorum-orbit-visual${latestQuorum ? " has-sample" : " empty"}`} viewBox="0 0 440 270" role="group" aria-label={latestQuorum ? `Service Node Testing quorum at block ${latestQuorum.height}: ${validatorMembers.length} ${validatorMembers.length === 1 ? "validator" : "validators"} and ${workerMembers.length} ${workerMembers.length === 1 ? "node" : "nodes"} under test. Elliptical positions show membership only.` : "No verified Service Node Testing quorum sample."}>
               <defs>
                 <radialGradient id={`${orbitId}-aura`}><stop offset="0%" stopColor="#72ffd2" stopOpacity=".16" /><stop offset="45%" stopColor="#4ee7b4" stopOpacity=".075" /><stop offset="100%" stopColor="#4ee7b4" stopOpacity="0" /></radialGradient>
                 <radialGradient id={`${orbitId}-ground`}><stop offset="0%" stopColor="#54ffd0" stopOpacity=".19" /><stop offset="100%" stopColor="#54ffd0" stopOpacity="0" /></radialGradient>
@@ -101,18 +106,17 @@ export function NetworkOverview({ network, serviceNodes, snapshot, latestQuorum,
                 <circle className="orbit-member-dot" cx="0" cy="0" r={member.role === "validator" ? 5 : 3.5} />
               </g>)}
             </svg>
-            {!latestQuorum && <div className="quorum-orbit-empty">{"No verified membership sample"}</div>}
           </div>
-          <div className="quorum-legend"><span><i className="validator-dot" aria-hidden="true" />{latestQuorum ? <b className="notranslate" translate="no">{validatorMembers.length}</b> : "—"}{" validators"}</span><span><i className="worker-dot" aria-hidden="true" />{latestQuorum ? <b className="notranslate" translate="no">{workerMembers.length}</b> : "—"}{" nodes under test"}</span></div>
-          <footer className="quorum-node-health"><div><small>{"ACTIVE SERVICE NODES"}</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.active) : "—"}{serviceNodes && <span>{` / ${compact(serviceNodes.total)}`}</span>}</strong></div><div className="quorum-active-ratio"><span className="notranslate" translate="no">{activeRatio === null ? "No verified ratio" : `${activeRatio.toFixed(1)}% active`}</span><div className="quorum-health-track" aria-hidden="true"><i style={{ width: `${activeRatio ?? 0}%` }} /></div></div></footer>
+          <div className="quorum-legend"><span><i className="validator-dot" aria-hidden="true" />{latestQuorum ? <b className="notranslate" translate="no">{validatorMembers.length}</b> : "—"}{validatorMembers.length === 1 ? " validator" : " validators"}</span><span><i className="worker-dot" aria-hidden="true" />{latestQuorum ? <b className="notranslate" translate="no">{workerMembers.length}</b> : "—"}{workerMembers.length === 1 ? " node under test" : " nodes under test"}</span></div>
+          <footer className="quorum-node-health"><div><small>{"ACTIVE SERVICE NODES"}</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.active) : "—"}{serviceNodes && <span>{` / ${compact(serviceNodes.total)}`}</span>}</strong></div><div className="quorum-active-ratio"><span className="notranslate" translate="no">{activeRatio === null ? "—" : `${activeRatio.toFixed(1)}% active`}</span><div className="quorum-health-track" aria-hidden="true"><i style={{ width: `${activeRatio ?? 0}%` }} /></div></div></footer>
         </article>
       </div>
 
       <div className="metrics network-metrics">
-        <article className="metric-hashrate"><small>{network?.fork?.phase === "activated" ? "CONSENSUS" : "NETWORK HASH RATE"}</small><strong className="notranslate" translate="no">{network?.fork?.phase === "activated" ? "Pure PoS" : <>{network ? (network.hashrate / 1e3).toFixed(2) : "—"} <i>{"kH/s"}</i></>}</strong><span>{network?.fork?.phase === "activated" ? `Active protocol v${network.hardFork}` : network?.targetVerified === false ? "Estimate · target unverified" : "Difficulty / target time estimate"}</span></article>
-        <article className="metric-difficulty"><small>{"NETWORK DIFFICULTY"}</small><strong className="notranslate" translate="no">{network ? difficulty(network.difficulty) : "—"}</strong></article>
-        <article className="block-size-card"><div className="block-size-heading"><small>{"MEDIAN BLOCK WEIGHT"}</small></div><strong className="block-size-value notranslate" translate="no">{network ? bytes(network.blockSizeMedian) : "—"}</strong>{network && <span className="block-size-limit">{`Limit ${bytes(network.blockSizeLimit)}`}</span>}</article>
-        <article className="metric-protocol"><small>{"JUDE VERSION"}</small><strong className="notranslate" translate="no">{JUDE_RELEASE_VERSION}</strong><span>{network ? `Network protocol v${network.hardFork}` : "Awaiting protocol data"}</span></article>
+        <article className="metric-hashrate"><small>Consensus</small><strong className="notranslate" translate="no">{consensusLabel(network)}</strong></article>
+        <article className="metric-difficulty"><small>Network difficulty</small><strong className="notranslate" translate="no">{network ? difficulty(network.difficulty) : "—"}</strong></article>
+        <article className="block-size-card"><small>Median block weight</small><strong className="block-size-value notranslate" translate="no">{network ? bytes(network.blockSizeMedian) : "—"}</strong></article>
+        <article className="metric-protocol"><small>Core version</small><strong className="notranslate" translate="no">{JUDE_CORE_VERSION}</strong></article>
       </div>
     </section>
   );

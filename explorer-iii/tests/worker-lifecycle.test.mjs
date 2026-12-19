@@ -13,7 +13,7 @@ const newKey = "e".repeat(64);
 const newImage = "d".repeat(64);
 const newTx = "c".repeat(64);
 
-async function fixture() {
+async function fixture(cache) {
   const knownStake = seed.stakes[0];
   const state = {
     tip: seed.scannedThrough + 1, time: Date.now(), offline: false, rejectFirst: false, blockFailure: null,
@@ -23,12 +23,13 @@ async function fixture() {
   const response = (data) => new Response(JSON.stringify(data), { headers: { "content-type": "application/json" } });
   const context = vm.createContext({
     Request, Response, URL, URLSearchParams, Headers, AbortController, setTimeout, clearTimeout,
+    ...(cache ? { caches: { default: cache } } : {}),
     Date: class extends Date { static now() { return state.time; } },
     fetch: async (input, init) => {
       if (state.offline) throw new Error("Unavailable");
       const url = new URL(input);
       state.calls.push({ host: url.hostname, path: url.pathname });
-      if (state.stallFirst && url.hostname === "node1.judecoin.com" && url.pathname === "/get_info") {
+      if (state.stallFirst && url.hostname === "node1.judecoin.pro" && url.pathname === "/get_info") {
         return new Promise((_, reject) => {
           init.signal.addEventListener("abort", () => {
             state.cancelled.push(url.hostname);
@@ -39,7 +40,7 @@ async function fixture() {
       if (url.pathname === "/get_info") return response({ status: "OK", height: state.tip + 1 });
       const body = JSON.parse(init.body);
       if (body.method === "get_block") {
-        if (state.blockFailure && url.hostname === "node1.judecoin.com") return response(state.blockFailure);
+        if (state.blockFailure && url.hostname === "node1.judecoin.pro") return response(state.blockFailure);
         return response({ result: { status: "OK", block_header: {
           height: 100, hash: "a".repeat(64), timestamp: 1_700_000_000, num_txes: 0,
           block_size: 128, difficulty: 1000, major_version: 14,
@@ -50,7 +51,7 @@ async function fixture() {
         extra: { sn_pubkey: newKey, sn_registration: {}, locked_key_images: [newImage] },
       }] });
       if (body.method === "get_service_node_blacklisted_key_images") {
-        if (state.rejectFirst && url.hostname === "node1.judecoin.com") return response({ error: { message: "Not available" } });
+        if (state.rejectFirst && url.hostname === "node1.judecoin.pro") return response({ error: { message: "Not available" } });
         return response({ result: { status: "OK", blacklist: state.blacklist } });
       }
       if (body.method === "get_block_headers_range") {
@@ -104,6 +105,43 @@ test("the Worker returns current rows without browser or edge response caching",
   assert.equal(data.total, 1);
   assert.equal(data.live, true);
   assert.notEqual(data.total, history.nodes.length);
+});
+
+for (const stalled of ["lookup", "body", "write"]) {
+  test(`a stalled deregistration checkpoint ${stalled} cannot block current node data`, { timeout: 3000 }, async () => {
+    const never = () => new Promise(() => {});
+    const f = await fixture({
+      async match() {
+        if (stalled === "lookup") return never();
+        if (stalled === "body") return new Response(new ReadableStream());
+        return undefined;
+      },
+      async put() { if (stalled === "write") await never(); },
+    });
+    const response = await f.get("/api/deregistered-service-nodes");
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.live, true);
+    assert.equal(data.total, 1);
+    assert.equal(data.sourceHeight, f.state.tip);
+    assert.equal(data.nodes[0].publicKey, seed.stakes[0].publicKey);
+    assert.ok(f.state.calls.some((call) => call.path === "/get_info"));
+  });
+}
+
+test("deregistration checkpoint operations construct a fresh Request for every invocation", async () => {
+  const requests = [];
+  const f = await fixture({
+    async match(request) { requests.push(request); return undefined; },
+    async put(request) { requests.push(request); },
+  });
+  assert.equal((await (await f.get("/api/deregistered-service-nodes")).json()).total, 1);
+  f.state.time += 31000;
+  f.state.blacklist = [];
+  assert.equal((await (await f.get("/api/deregistered-service-nodes")).json()).total, 0);
+  assert.equal(requests.length, 4);
+  assert.equal(new Set(requests).size, 4);
+  assert.equal(new Set(requests.map((request) => request.url)).size, 1);
 });
 
 test("the Worker updates the total and resolves a newly deregistered node detail", async () => {
@@ -163,7 +201,7 @@ test("JSON RPC errors trigger failover to another configured node", async () => 
   const response = await f.get("/api/deregistered-service-nodes");
   assert.equal(response.status, 200);
   assert.equal((await response.json()).total, 1);
-  assert.ok(f.state.calls.some((call) => call.host === "node.judecoin.info"));
+  assert.ok(f.state.calls.some((call) => call.host === "node2.judecoin.pro"));
 });
 
 test("a stalled preferred deregistration source does not block a complete fallback source", async () => {
@@ -172,7 +210,7 @@ test("a stalled preferred deregistration source does not block a complete fallba
   const response = await f.get("/api/deregistered-service-nodes");
   assert.equal(response.status, 200);
   assert.equal((await response.json()).total, 1);
-  assert.ok(f.state.cancelled.includes("node1.judecoin.com"));
+  assert.ok(f.state.cancelled.includes("node1.judecoin.pro"));
 });
 
 for (const [name, failure] of [
@@ -186,6 +224,6 @@ for (const [name, failure] of [
     const response = await f.get("/api/block?id=100");
     assert.equal(response.status, 200);
     assert.equal((await response.json()).height, 100);
-    assert.ok(f.state.calls.some((call) => call.host === "node.judecoin.info"));
+    assert.ok(f.state.calls.some((call) => call.host === "node2.judecoin.pro"));
   });
 }

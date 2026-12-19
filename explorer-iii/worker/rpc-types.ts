@@ -1,6 +1,6 @@
-// RPC contracts describe decoded payloads; runtime checks remain at each consumer.
 export type RpcStatus = {
   status?: string;
+  untrusted?: boolean;
   error?: { message?: string };
   result?: { status?: string };
 };
@@ -11,6 +11,12 @@ export type RpcResult<T = unknown> = { node: string; data: T };
 export type RpcInfo = RpcStatus & {
   height: number;
   mainnet?: boolean;
+  testnet?: boolean;
+  stagenet?: boolean;
+  synchronized?: boolean;
+  busy_syncing?: boolean;
+  offline?: boolean;
+  target_height?: number;
   nettype?: string;
   target?: number;
   difficulty?: number;
@@ -38,6 +44,7 @@ export type RpcHeader = {
   timestamp: number;
   tx_hashes?: string[];
   orphan_status?: boolean;
+  prev_hash?: string;
   depth?: number;
   service_node_winner?: string;
 };
@@ -46,6 +53,7 @@ export type RpcServiceNode = {
   active: boolean;
   funded: boolean;
   last_reward_block_height: number;
+  last_reward_transaction_index?: number;
   last_uptime_proof: number;
   registration_height: number;
   requested_unlock_height: number;
@@ -132,9 +140,9 @@ export type RpcOutputs = RpcStatus & {
 export type RpcEmission = RpcStatus & { data?: { coinbase?: number; blk_no?: number } };
 
 export type RpcMethods = {
-  get_block: { status?: string; block_header?: RpcHeader; json?: string; miner_tx_hash?: string };
-  get_last_block_header: { status?: string; block_header?: RpcHeader };
-  get_block_headers_range: { status?: string; headers: RpcHeader[] };
+  get_block: { status?: string; untrusted?: boolean; tx_hashes?: string[]; block_header?: RpcHeader; json?: string; miner_tx_hash?: string };
+  get_last_block_header: { status?: string; untrusted?: boolean; block_header?: RpcHeader };
+  get_block_headers_range: { status?: string; untrusted?: boolean; headers: RpcHeader[] };
   get_service_nodes: { status?: string; service_node_states: RpcServiceNode[] };
   get_service_node_blacklisted_key_images: {
     status?: string;

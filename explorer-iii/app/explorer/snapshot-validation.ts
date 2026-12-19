@@ -10,6 +10,10 @@ export function isNonNegativeInteger(value: unknown): value is number {
   return Number.isInteger(value) && Number(value) >= 0;
 }
 
+function isValidTipHash(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/i.test(value) && !/^0+$/.test(value);
+}
+
 function isNullableNonNegativeInteger(value: unknown) {
   return value === null || isNonNegativeInteger(value);
 }
@@ -93,6 +97,7 @@ export function isValidServiceNodesSnapshot(value: unknown): value is ServiceNod
     || !nodes) return false;
   const counts = [nodes.total, nodes.active, nodes.funded, nodes.exiting, nodes.decommissioned];
   return counts.every(isNonNegativeInteger)
+    && (nodes.topHash === undefined || isValidTipHash(nodes.topHash))
     && (nodes.upgradeReadiness === undefined || isValidUpgradeReadiness(nodes.upgradeReadiness, nodes.total))
     && (nodes.forkArchive === undefined || isValidForkArchive(nodes.forkArchive))
     && nodes.active <= nodes.total
@@ -102,6 +107,7 @@ export function isValidServiceNodesSnapshot(value: unknown): value is ServiceNod
     && nodes.nodes.every((node) => node && typeof node.publicKey === "string"
       && typeof node.active === "boolean" && typeof node.funded === "boolean"
       && typeof node.version === "string" && typeof node.unlocking === "boolean"
+      && (node.rewardIndex === undefined || (isNonNegativeInteger(node.rewardIndex) && node.rewardIndex <= 0xffffffff))
       && [node.contributed, node.requirement, node.registeredAt, node.lastRewardAt, node.unlockAt,
         node.contributors, node.maxContributors, node.lastUptimeProof].every(isNonNegativeInteger))
     && new Set(nodes.nodes.map((node) => node.publicKey)).size === nodes.total
@@ -132,8 +138,10 @@ export function isValidNetworkPreview(value: unknown): value is NetworkPreview {
     && typeof snapshot.fetchedAt === "string"
     && Number.isFinite(Date.parse(snapshot.fetchedAt))
     && isNonNegativeInteger(snapshot.network?.height)
+    && (snapshot.network.topHash === undefined || isValidTipHash(snapshot.network.topHash))
     && Number.isFinite(snapshot.network?.difficulty)
-    && Number.isFinite(snapshot.network?.hashrate)
+    && (Number.isFinite(snapshot.network?.hashrate) || (snapshot.network.hashrate === null
+      && (snapshot.network.hardFork >= FORK_REQUIRED_PROTOCOL || snapshot.network.height >= FORK_ACTIVATION_HEIGHT)))
     && [snapshot.network?.targetSeconds, snapshot.network?.latestBlockTimestamp,
       snapshot.network?.hardFork, snapshot.network?.blockSizeMedian, snapshot.network?.blockSizeLimit].every(isNonNegativeInteger)
     && typeof snapshot.network?.protocol === "string"
@@ -165,6 +173,8 @@ export function isValidChainSnapshot(value: unknown): value is ChainSnapshot {
     && isValidNetworkPreview(snapshot)
     && Array.isArray(snapshot.blocks)
     && snapshot.blocks.every((block) => block && typeof block.hash === "string"
+      && (!snapshot.network.topHash || block.height !== snapshot.network.height
+        || block.hash.toLowerCase() === snapshot.network.topHash.toLowerCase())
       && [block.height, block.timestamp, block.txs, block.size, block.difficulty].every(isNonNegativeInteger)
       && [block.fee, block.reward, block.inputs, block.outputs].every(isNullableNonNegativeInteger))
     && Array.isArray(snapshot.transactions)
@@ -196,8 +206,6 @@ export function sameChainSelection(left: ChainSnapshot, right: ChainSnapshot) {
 export function shouldAcceptChainSnapshot(current: ChainSnapshot, next: ChainSnapshot) {
   if (!sameChainSelection(current, next)) return true;
   if (next.network.height !== current.network.height) return next.network.height > current.network.height;
-  // Header previews can finish after decoded details. Completeness takes
-  // precedence over request timestamps at the same chain height.
   if (Boolean(current.pendingDetails) !== Boolean(next.pendingDetails)) return next.pendingDetails !== true;
   if (Boolean(current.headerOnly) !== Boolean(next.headerOnly)) return next.headerOnly !== true;
   return isNewerHeightSnapshot(current.network.height, current.fetchedAt, next.network.height, next.fetchedAt);

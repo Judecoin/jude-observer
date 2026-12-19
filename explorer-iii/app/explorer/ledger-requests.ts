@@ -7,6 +7,12 @@ const LEDGER_CHECKPOINT_MAX_ENTRIES = 16;
 type LedgerResponse = BlocksPageSnapshot | TransactionsPageSnapshot;
 type LedgerCheckpoint = { data: LedgerResponse; seenCursors: string[]; expiresAt: number };
 const ledgerCheckpoints = new Map<string, LedgerCheckpoint>();
+let ledgerGeneration = 0;
+
+export function clearLedgerCheckpoints() {
+  ledgerGeneration++;
+  ledgerCheckpoints.clear();
+}
 
 class LedgerReadError extends Error {
   constructor(message: string, readonly retryable = false) { super(message); }
@@ -47,8 +53,6 @@ async function readLedgerSegment(kind: LedgerKind, params: URLSearchParams, sign
     || typeof data.fetchedAt !== "string" || !Number.isFinite(Date.parse(data.fetchedAt))) throw new LedgerReadError("Invalid mainnet response. Retrying…");
   data.anchorHash = data.anchorHash.toLowerCase();
   if (kind === "blocks") {
-    // Older block responses have enough verified height information to derive
-    // their position; transaction positions cannot be reconstructed this way.
     if (data.totalRecords === undefined) data.totalRecords = data.anchorHeight + 1;
     if (data.position === undefined) data.position = data.rows.length ? data.anchorHeight - data.rows[0].height : null;
   }
@@ -83,7 +87,8 @@ async function readLedgerSegment(kind: LedgerKind, params: URLSearchParams, sign
 export async function fetchLedgerPage(kind: LedgerKind, params: URLSearchParams, signal?: AbortSignal, scope: "home" | "page" = "page"): Promise<LedgerResponse> {
   const normalizedParams = new URLSearchParams(params);
   normalizedParams.sort();
-  const checkpointKey = `${scope}:${kind}:${normalizedParams}`;
+  const generation = ledgerGeneration;
+  const checkpointKey = `${generation}:${scope}:${kind}:${normalizedParams}`;
   for (const [key, checkpoint] of ledgerCheckpoints) if (checkpoint.expiresAt <= Date.now()) ledgerCheckpoints.delete(key);
   const controller = new AbortController();
   const cancel = () => { ledgerCheckpoints.delete(checkpointKey); controller.abort(signal?.reason); };
@@ -114,6 +119,8 @@ export async function fetchLedgerPage(kind: LedgerKind, params: URLSearchParams,
       const collected = assembled?.rows.length ?? 0;
       if (kind === "transactions") requestParams.set("take", String(pageSize - collected));
       const segment = await readLedgerSegment(kind, requestParams, controller.signal);
+      controller.signal.throwIfAborted();
+      if (generation !== ledgerGeneration) throw new LedgerReadError("Chain changed during refresh. Retrying…");
       if (!assembled && segment.position !== null && segment.position % pageSize !== 0) {
         throw new LedgerReadError("This history cursor does not start at a page boundary. Return to latest to continue.");
       }
@@ -132,20 +139,19 @@ export async function fetchLedgerPage(kind: LedgerKind, params: URLSearchParams,
       if (segment.nextCursor && seenCursors.has(segment.nextCursor)) throw new LedgerReadError("History cursor did not advance. Retrying…");
       if (segment.hasMore && segment.rows.length === 0 && segment.scannedBlocks === 0) throw new LedgerReadError("History scan did not advance. Retrying…");
       const previous = assembled as LedgerResponse | null;
+      const priorRows = previous && previous.height !== segment.height
+        ? previous.rows.map((row) => "block" in row ? { ...row, confirmations: segment.height - row.block + 1 } : row)
+        : previous?.rows;
       assembled = previous ? {
-        ...previous, fetchedAt: segment.fetchedAt, height: Math.max(previous.height, segment.height),
-        rows: [...previous.rows, ...segment.rows], nextCursor: segment.nextCursor, hasMore: segment.hasMore,
+        ...previous, fetchedAt: segment.fetchedAt, height: segment.height,
+        rows: [...(priorRows ?? []), ...segment.rows], nextCursor: segment.nextCursor, hasMore: segment.hasMore,
         scannedBlocks: previous.scannedBlocks + segment.scannedBlocks, scanLimited: segment.scanLimited,
         totalRecords: segment.totalRecords,
       } as LedgerResponse : segment;
-      // A user page is published atomically. Sparse scan windows are internal
-      // segments, never short intermediate pages exposed to Next/Previous.
       if (kind !== "transactions" || assembled.rows.length === pageSize || !assembled.hasMore) {
         ledgerCheckpoints.delete(checkpointKey);
         return { ...assembled, scanLimited: false };
       }
-      // Progress survives a transport timeout without exposing a partial user
-      // page. Every resumed segment rechecks its canonical anchor and counts.
       rememberLedgerCheckpoint(checkpointKey, assembled, seenCursors);
       requestParams.set("cursor", assembled.nextCursor!);
     }

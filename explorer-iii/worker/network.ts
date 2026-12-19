@@ -1,18 +1,23 @@
-import { cachedRpcFetch, cachedJsonRpc } from "./rpc";
-import type { RpcInfo, RpcHeader } from "./rpc-types";
+import { cachedRpcResult, hedgedRpcSource, jsonRpcNode, rpcFetchNode, verifiedTip } from "./rpc";
+import type { RpcInfo } from "./rpc-types";
 import { forkNetworkSnapshot } from "./fork-network";
 
 export async function networkPreviewSnapshot() {
-  const [infoResponse, headerResponse] = await Promise.all([
-    cachedRpcFetch<RpcInfo>("/get_info"),
-    cachedJsonRpc("get_last_block_header"),
-  ]);
-  const info = infoResponse.data;
-  const header = headerResponse.data?.result?.block_header as RpcHeader | undefined;
-  if (info?.status !== "OK" || !Number.isInteger(info.height) || !header) {
-    throw new Error("Invalid Judecoin network overview response");
-  }
-  const topHeight = Math.max(0, Number(header.height || info.height - 1));
+  const { node, data: { info, header } } = await cachedRpcResult("network:verified-tip", () => hedgedRpcSource(async (node, signal) => {
+    const [infoResponse, headerResponse] = await Promise.all([
+      rpcFetchNode<RpcInfo>(node, "/get_info", { signal }, 4_500),
+      jsonRpcNode(node, signal, "get_last_block_header", { fill_pow_hash: false }, 4_500),
+    ]);
+    const info = infoResponse.data;
+    const result = headerResponse.data?.result;
+    const header = result?.block_header;
+    if (result?.status !== "OK" || headerResponse.data.untrusted || result.untrusted !== false || !verifiedTip(info, header)) {
+      throw new Error("Invalid or inconsistent Judecoin network tip");
+    }
+    return { node, data: { info, header } };
+  }));
+  if (!verifiedTip(info, header)) throw new Error("Live network tip is stale");
+  const topHeight = header.height;
   const latestBlockTimestamp = Number(header.timestamp || 0);
   const targetSeconds = Math.max(1, Number(info.target || 180));
   const latestBlockAgeSeconds = latestBlockTimestamp > 0
@@ -26,14 +31,15 @@ export async function networkPreviewSnapshot() {
   return {
     live: true,
     source: "Judecoin mainnet",
-    node: new URL(infoResponse.node).hostname,
+    node: new URL(node).hostname,
     fetchedAt,
     network: {
       height: topHeight,
+      topHash: header.hash.toLowerCase(),
       difficulty,
       targetSeconds,
       targetVerified: Number.isInteger(info.target) && Number(info.target) > 0,
-      hashrate: difficulty / targetSeconds,
+      hashrate: hardFork >= 17 || topHeight >= 882_300 ? null : difficulty / targetSeconds,
       hardFork,
       protocol: String(info.version || header.major_version),
       fork,

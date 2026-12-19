@@ -11,7 +11,8 @@ async function stripped(path) {
 }
 const compiled = ts.transpileModule([
   await stripped("../app/explorer/snapshot-validation.ts"), await stripped("../worker/bootstrap-store.ts"), await stripped("../worker/bootstrap.ts"),
-  "module.exports={explorerBootstrap,rememberBootstrapResponse,bootstrapCacheKey};",
+  await stripped("../worker/page-cache.ts"),
+  "module.exports={explorerBootstrap,rememberBootstrapResponse,bootstrapCacheKey,completeExplorerBootstrap,cachedExplorerPage};",
 ].join("\n"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const hash = (value) => BigInt(value).toString(16).padStart(64, "0");
@@ -72,8 +73,8 @@ function harness(sharedStored = new Map()) {
     return Response.json(data[kind]);
   };
   const testModule = { exports: {} };
-  vm.runInNewContext(compiled, { module: testModule, exports: testModule.exports, URL, URLSearchParams, Request, Response, btoa, atob, Date: ClockDate,
-    caches: { default: cache }, PAGE_SIZE_OPTIONS: [5, 10, 20, 25, 50, 100],
+  vm.runInNewContext(compiled, { module: testModule, exports: testModule.exports, URL, URLSearchParams, Request, Response, Headers, btoa, atob, Date: ClockDate,
+    caches: { default: cache }, PAGE_SIZE_OPTIONS: [5, 10, 20, 25, 50, 100], EXPLORER_RELEASE_VERSION: "v-test",
     setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, due: now + delay }); return id; }, clearTimeout(id) { timers.delete(id); },
     cachedNetworkLiveResponse: (url) => invoke("network", url), cachedServiceNodesLiveResponse: (url) => invoke("serviceNodes", url),
     cachedQuorumLiveResponse: (url) => invoke("quorums", url), cachedTransactionPoolLiveResponse: (url) => invoke("transactionPool", url),
@@ -81,6 +82,15 @@ function harness(sharedStored = new Map()) {
   });
   const ctx = { waitUntil(promise) { background.push(promise); }, passThroughOnException() {} };
   return { calls, overrides, stored, background, ctx, cache, fixtures: () => fixtures(now),
+    complete: testModule.exports.completeExplorerBootstrap,
+    page(path = "/") {
+      const url = new URL(path, "https://explorer.test");
+      return testModule.exports.cachedExplorerPage(new Request(url), ctx, async () => {
+        const data = await testModule.exports.explorerBootstrap(url, ctx);
+        return { response: new Response(JSON.stringify(data), { headers: { "content-type": "text/html" } }),
+          cacheable: testModule.exports.completeExplorerBootstrap(url.pathname, data) };
+      });
+    },
     async advance(ms) { now += ms; for (const [id, timer] of [...timers]) if (timer.due <= now) { timers.delete(id); timer.callback(); } await settle(); },
     render(path = "/") { return testModule.exports.explorerBootstrap(new URL(path, "https://explorer.test"), ctx); },
     async remember(kind, path, data) { await testModule.exports.rememberBootstrapResponse(kind, new URL(path, "https://explorer.test"), Response.json(data), ctx); await Promise.all(background); },
@@ -129,7 +139,10 @@ test("cold slow components respect the render deadline and finish safely for the
   h.overrides.serviceNodes = async (_url, data) => { await release.promise; return Response.json(data.serviceNodes); };
   const pendingRender = h.render("/service-nodes");
   await settle();
-  await h.advance(4_000);
+  await h.advance(1_199);
+  const marker = Symbol("pending");
+  assert.equal(await Promise.race([pendingRender, settle().then(() => marker)]), marker);
+  await h.advance(1);
   const first = await pendingRender;
   assert.ok(first.network);
   assert.equal(first.serviceNodes, null);
@@ -291,4 +304,66 @@ test("a missing slow transaction pool does not delay a populated homepage", asyn
   assert.equal(result.transactionPool, null);
   release.resolve();
   await Promise.all(h.background);
+});
+
+test("a stalled testing quorum cannot delay core homepage records or prevent HTML caching", async () => {
+  const h = harness(), release = gate();
+  h.overrides.quorums = async (_url, data) => { await release.promise; return Response.json(data.quorums); };
+  const marker = Symbol("blocked");
+  const first = await Promise.race([h.page(), settle().then(() => marker)]);
+  assert.notEqual(first, marker, "core data must render without waiting for a quorum request");
+  assert.match(first.headers.get("server-timing"), /explorer-cache;desc="miss"/);
+  const data = await first.json();
+  assert.equal(data.network.network.height, 1_000);
+  assert.equal(data.serviceNodes.serviceNodes.nodes.length, 1);
+  assert.equal(data.blocks.rows.length, 10);
+  assert.equal(data.transactions.rows.length, 10);
+  assert.equal(data.quorums, null);
+  const second = await h.page();
+  assert.match(second.headers.get("server-timing"), /explorer-cache;desc="hit"/);
+  assert.equal((await second.json()).transactions.rows.length, 10);
+  await h.advance(20_000);
+  const expired = await Promise.race([h.page(), settle().then(() => marker)]);
+  assert.notEqual(expired, marker, "expired HTML must rebuild from verified snapshots without the stalled auxiliary request");
+  assert.match(expired.headers.get("server-timing"), /explorer-cache;desc="miss"/);
+  assert.equal((await expired.json()).blocks.rows.length, 10);
+  release.resolve();
+  await Promise.all(h.background);
+});
+
+test("statistics render and cache node metrics while chain and quorum modules finish independently", async () => {
+  const h = harness(), release = gate();
+  for (const kind of ["chain", "quorums", "transactionPool"]) h.overrides[kind] = async (_url, data) => {
+    await release.promise;
+    return Response.json(data[kind]);
+  };
+  const marker = Symbol("blocked");
+  const response = await Promise.race([h.page("/statistics"), settle().then(() => marker)]);
+  assert.notEqual(response, marker);
+  const data = await response.json();
+  assert.equal(data.serviceNodes.serviceNodes.active, 1);
+  assert.equal(data.chain, null);
+  assert.equal(data.quorums, null);
+  assert.match((await h.page("/statistics")).headers.get("server-timing"), /desc="hit"/);
+  release.resolve();
+  await Promise.all(h.background);
+  const updated = await h.render("/statistics");
+  assert.equal(updated.chain.network.height, 1_000);
+  assert.equal(updated.quorums.records.length, 1);
+});
+
+test("core completeness still rejects empty pages and missing route-specific records", () => {
+  const h = harness(), data = h.fixtures();
+  const core = { network: data.network, serviceNodes: data.serviceNodes,
+    blocks: data.ledger("blocks", 10), transactions: data.ledger("transactions", 10) };
+  assert.equal(h.complete("/", core), true);
+  assert.equal(h.complete("/", { ...core, blocks: null }), false);
+  assert.equal(h.complete("/", { ...core, transactions: null }), false);
+  assert.equal(h.complete("/", { ...core, network: null }), false);
+  assert.equal(h.complete("/", { ...core, serviceNodes: null }), false);
+  assert.equal(h.complete("/statistics", core), true);
+  assert.equal(h.complete("/service-nodes", { network: data.network }), false);
+  assert.equal(h.complete("/blocks", { network: data.network }), false);
+  assert.equal(h.complete("/transactions", { network: data.network }), false);
+  assert.equal(h.complete("/unsupported", core), false);
 });

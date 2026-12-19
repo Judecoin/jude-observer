@@ -1,0 +1,59 @@
+.network-health { margin-block:16px 28px; background:linear-gradient(108deg,#0a1a16,#071210 72%); border:1px solid var(--line); border-radius:16px; overflow:hidden; }
+.health-header { padding:10px 22px; display:flex; align-items:center; gap:16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+.health-heading { display:flex; align-items:center; gap:2px; }
+.health-header h2 { margin:0; font-size:18px; line-height:1.35; font-weight:600; letter-spacing:-.025em; }
+.health-header a { margin-left:auto; }
+.health-info { display:grid; place-items:center; width:32px; height:36px; color:#9cb6ad; background:none; border:0; cursor:pointer; }
+.health-info:hover, .health-info[aria-expanded="true"] { color:var(--green2); }
+.health-header a:focus-visible,.health-info:focus-visible,.health-metrics button:focus-visible { outline:2px solid var(--green2); outline-offset:3px; }
+.health-status { display:inline-flex; align-items:center; gap:8px; font-size:13px; line-height:1.4; color:#afc7be; }
+.health-status::before { content:""; width:6px; height:6px; border-radius:100%; background:currentColor; }
+.health-status.matched { color:var(--green2); }
+.health-status.warning { color:#ffc68c; }
+#health-details:not([hidden]) { display:grid; gap:6px; padding:16px 22px; border-bottom:1px solid var(--line); color:#bdcec8; font-size:14px; line-height:1.5; }
+#health-details p { margin:0; }
+.health-metrics { display:grid; grid-template-columns:1fr .96fr 1.22fr .92fr 1.06fr; margin:0; padding:22px 0; row-gap:22px; }
+.health-metrics > div { min-width:0; padding:0 clamp(14px,1.7vw,22px); }
+.health-metrics > div + div { border-left:1px solid var(--line); }
+.health-metrics dt { font:500 14px/1.4 var(--font-ui); letter-spacing:normal; color:#afc7be; }
+.health-metrics dd { margin:6px 0 0; color:var(--text); font-size:clamp(22px,2vw,26px); font-variant-numeric:tabular-nums; font-weight:550; line-height:1.25; letter-spacing:-.03em; overflow-wrap:anywhere; }
+.health-stake dt span { display:none; }
+.health-metrics i { font-size:.58em; font-weight:500; color:var(--green2); font-style:normal; letter-spacing:.01em; }
+.health-metrics button { color:var(--green2); cursor:pointer; border:0; padding:0; background:none; font:inherit; letter-spacing:inherit; }
+.health-metrics button:hover { text-decoration:underline; text-underline-offset:4px; }
+#network-upgrade { scroll-margin-top:100px; }
+.pending-stake { display:block; font-size:12px; line-height:1.35; font-weight:520; color:var(--green2); font-variant-numeric:tabular-nums; }
+@media (max-width:980px) {
+  .health-metrics { grid-template-columns:repeat(3,1fr); }
+  .health-metrics > div:nth-child(4) { border-left:0; }
+  .health-metrics > div:last-child { grid-column:span 2; }
+  .health-header { padding:8px 16px; gap:12px; }
+}
+@media (max-width:700px) {
+  .health-header { gap:0 6px; padding:8px 14px 14px; }
+  .health-header h2 { font-size:16px; }
+  .health-status { order:1; flex:0 0 100%; }
+  .health-info { width:28px; }
+  #health-details:not([hidden]) { padding:14px; }
+  .health-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); padding-block:18px; row-gap:20px; }
+  .health-metrics > div:nth-child(odd) { border-left:0; }
+  .health-metrics > div:nth-child(even) { border-left:1px solid var(--line); }
+  .health-metrics > div:last-child { display:flex; align-items:center; justify-content:space-between; gap:4px; border-top:1px solid var(--line); padding-top:15px; }
+  .health-metrics dt { font-size:13px; }
+  .health-metrics dd { font-size:clamp(18px,5.45vw,22px); }
+  .health-metrics > div:last-child dd { margin:0; }
+}
+@media (max-width:450px) {
+  .health-stake dt span { display:inline; }
+  .health-stake dd i { display:none; }
+}
+@media (max-width:385px) {
+  .health-header a.section-link { font-size:12px!important; letter-spacing:.015em!important; }
+  .health-header { padding-inline:8px; gap:0; }
+  .health-header h2 { font-size:15px; }
+  .health-info { width:25px; }
+}
+@media (max-width:370px) {
+  .health-metrics > div { padding-inline:10px; }
+  .health-metrics dt { font-size:12px; }
+}

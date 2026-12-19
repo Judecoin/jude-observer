@@ -37,10 +37,12 @@ import {
 } from "./snapshot-validation";
 import { fetchSnapshot } from "./requests";
 import { useDeregistrationRefresh } from "./hooks/use-deregistration-refresh";
+import type { DeregistrationRefreshStatus } from "./deregistration-model";
 import { useNetworkRefresh } from "./hooks/use-network-refresh";
 import { useQuorumRefresh } from "./hooks/use-quorum-refresh";
 import { usePoolRefresh } from "./hooks/use-pool-refresh";
 import { useChainRefresh } from "./hooks/use-chain-refresh";
+import { useNodeTools } from "./hooks/use-node-tools";
 import { useServiceNodeRefresh } from "./hooks/use-service-node-refresh";
 import { age, bytes, difficulty } from "./formatters";
 import { useDetails } from "./hooks/use-details";
@@ -53,10 +55,10 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
   const homepageBlockLedger = useLedgerRefresh(homeOnly ? "blocks" : null, { scope: "home", initialData: initialData?.blocks });
   const homepageTransactionLedger = useLedgerRefresh(homeOnly ? "transactions" : null, { scope: "home", initialData: initialData?.transactions });
   const [hydrated, setHydrated] = useState(false);
-  // eslint-disable-next-line react-hooks/purity -- Live relative ages advance on refresh; the first hydration render uses its fixed SSR clock.
+  // eslint-disable-next-line react-hooks/purity
   const displayNow = !hydrated && initialData?.renderedAt != null ? initialData.renderedAt : Date.now();
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Keep SSR and the first hydration render on the same request-local clock.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setHydrated(true);
   }, []);
   const [query, setQuery] = useState("");
@@ -77,18 +79,48 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
   const [serviceNodePage, setServiceNodePage] = useState(0);
   const [homepageServiceNodePage, setHomepageServiceNodePage] = useState(0);
   const [deregisteredNodePage, setDeregisteredNodePage] = useState(0);
+  const [unlockingNodePage, setUnlockingNodePage] = useState(0);
   const [deregisteredSnapshot, setDeregisteredSnapshot] = useState<DeregistrationSnapshot | null>(null);
+  const [deregisteredStatus, setDeregisteredStatus] = useState<DeregistrationRefreshStatus>("loading");
   const [blockPageSize, setBlockPageSize] = useState(10);
   const [transactionPageSize, setTransactionPageSize] = useState(10);
   const [quorumPageSize, setQuorumPageSize] = useState(initialData?.quorums?.pageSize ?? 10);
   const [serviceNodePageSize, setServiceNodePageSize] = useState(50);
   const [homepageServiceNodePageSize, setHomepageServiceNodePageSize] = useState(10);
-  const [deregisteredNodePageSize, setDeregisteredNodePageSize] = useState(20);
+  const [deregisteredNodePageSize, setDeregisteredNodePageSize] = useState(50);
+  const [unlockingNodePageSize, setUnlockingNodePageSize] = useState(50);
   const [pageSizePreferencesLoaded, setPageSizePreferencesLoaded] = useState(Boolean(initialData));
   const [quorumLoading, setQuorumLoading] = useState(false);
   const [lifecycleView, setLifecycleView] = useState<"unlocking" | "decommissioned" | "deregistered" | null>(null);
   const [lifecycleInitialized, setLifecycleInitialized] = useState(false);
-  const highestKnownHeightRef = useRef(Math.max(initialData?.network?.network.height ?? 0, initialData?.chain?.network.height ?? 0, initialData?.serviceNodes?.height ?? 0, initialData?.blocks?.height ?? 0, initialData?.transactions?.height ?? 0));
+  const [branch, setBranch] = useState<{ head: NetworkPreview; displaced: NetworkPreview | null } | null>(null);
+  const highestKnownHeightRef = useMemo(() => ({ current: branch?.head.network.height ?? Math.max(
+    initialData?.network?.network.height ?? 0, initialData?.chain?.network.height ?? 0, initialData?.serviceNodes?.height ?? 0,
+    initialData?.blocks?.height ?? 0, initialData?.transactions?.height ?? 0, lastVerifiedNetworkPreview?.network.height ?? 0,
+  ) }), [branch, initialData]);
+  const headRef = useMemo(() => {
+    const network = initialData?.network ?? lastVerifiedNetworkPreview;
+    const chain = initialData?.chain;
+    const head = chain && chain.network.height > (network?.network.height ?? 0) ? chain : network;
+    return { current: { head: branch?.head ?? head, displaced: branch?.displaced ?? null, checking: false } };
+  }, [branch, initialData]);
+  const resetLedger = ledger.resetBranch;
+  const resetBlocks = homepageBlockLedger.resetBranch;
+  const resetTransactions = homepageTransactionLedger.resetBranch;
+  const onReplacement = useMemo(() => (head: NetworkPreview, previous: NetworkPreview | null) => {
+    const displaced = previous?.network.topHash === head.network.topHash ? null : previous;
+    const replacement = { head, displaced };
+    setBranch(replacement);
+    setSnapshot(null);
+    setServiceNodesLive(null);
+    setServiceNodeStatus("loading");
+    setQuorumLiveSnapshot(null);
+    setDeregisteredSnapshot(null);
+    setTransactionPoolSnapshot(null);
+    resetLedger(replacement);
+    resetBlocks(replacement);
+    resetTransactions(replacement);
+  }, [resetLedger, resetBlocks, resetTransactions]);
   const skipInitialPreferenceWriteRef = useRef(Boolean(initialData));
   const serviceNodeRefreshRef = useRef<(() => void) | null>(null);
   const quorumRefreshRef = useRef<(() => void) | null>(null);
@@ -103,7 +135,7 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
     const restoredServiceNodes = readClientSnapshot(CLIENT_SERVICE_NODES_SNAPSHOT_KEY, isValidServiceNodesSnapshot);
     const restoredQuorums = readClientSnapshot(CLIENT_QUORUM_SNAPSHOT_KEY, isValidQuorumSnapshot);
 
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Restore browser storage after hydration.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (restoredNetwork) setNetworkPreview((current) => current ?? restoredNetwork);
     if (restoredServiceNodes) setServiceNodesLive((current) => current ?? restoredServiceNodes);
     if (restoredQuorums) setQuorumLiveSnapshot((current) => current ?? restoredQuorums);
@@ -134,15 +166,14 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
     return params;
   };
   const prefetchSnapshot = (overrides: Parameters<typeof snapshotParams>[0]) => {
-    // Quorums have their own verified endpoint and must not rebuild the chain.
     if (overrides?.quorumPage != null || overrides?.quorumPageSize != null) return;
     void fetchSnapshot(snapshotParams(overrides, knownChainHeight)).catch(() => undefined);
   };
-  useDeregistrationRefresh({ statisticsOnly, setDeregisteredSnapshot, knownChainHeight });
-  useNetworkRefresh({ setConnection, highestKnownHeightRef, setNetworkPreview, serviceNodeRefreshRef, quorumRefreshRef });
+  useDeregistrationRefresh({ statisticsOnly, setDeregisteredSnapshot, setDeregisteredStatus, knownChainHeight });
+  useNetworkRefresh({ setConnection, highestKnownHeightRef, headRef, onReplacement, setNetworkPreview, serviceNodeRefreshRef, quorumRefreshRef });
   useQuorumRefresh({ serviceNodesOnly: serviceNodesOnly || ledgerOnly, statisticsOnly, pageSizePreferencesLoaded, quorumPage, quorumPageSize, highestKnownHeightRef, setQuorumLiveSnapshot, setQuorumLoading, quorumRefreshRef });
   usePoolRefresh({ serviceNodesOnly: serviceNodesOnly || ledgerOnly, setTransactionPoolSnapshot });
-  useChainRefresh({ serviceNodesOnly: serviceNodesOnly || ledgerOnly, pageSizePreferencesLoaded, snapshotParams, highestKnownHeightRef, setSnapshot, setServiceNodesLive, setConnection, blockPage: homeOnly ? 0 : blockPage, blockPageSize: homeOnly ? 10 : blockPageSize, transactionPage: homeOnly ? 0 : transactionPage, transactionPageSize: homeOnly ? 10 : transactionPageSize, snapshot, knownChainHeight, successPollDelayMs: homeOnly ? 30_000 : undefined, overviewOnly: homeOnly });
+  useChainRefresh({ serviceNodesOnly: serviceNodesOnly || ledgerOnly, pageSizePreferencesLoaded, snapshotParams, highestKnownHeightRef, headRef, setSnapshot, setServiceNodesLive, setConnection, blockPage: homeOnly ? 0 : blockPage, blockPageSize: homeOnly ? 10 : blockPageSize, transactionPage: homeOnly ? 0 : transactionPage, transactionPageSize: homeOnly ? 10 : transactionPageSize, snapshot, knownChainHeight, successPollDelayMs: homeOnly ? 30_000 : undefined, overviewOnly: homeOnly });
 
   useServiceNodeRefresh({ enabled: !ledgerOnly, highestKnownHeightRef, setServiceNodesLive, serviceNodeRefreshRef, setServiceNodeStatus });
 
@@ -150,14 +181,14 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
     if (initialData) return;
     try {
       const saved = window.localStorage.getItem("jude-explorer-page-sizes:v3");
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- Browser preferences are unavailable during server rendering.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       if (!saved) { setPageSizePreferencesLoaded(true); return; }
       const sizes = JSON.parse(saved) as Record<string, number>;
       const valid = (value: number | undefined) => PAGE_SIZE_OPTIONS.includes(value as typeof PAGE_SIZE_OPTIONS[number]) ? value! : 10;
       setBlockPageSize(valid(sizes.blocks));
       setTransactionPageSize(valid(sizes.transactions));
       setQuorumPageSize(valid(sizes.quorums));
-    } catch { /* Ignore invalid or unavailable saved page sizes. */ }
+    } catch (storageError) { void storageError; }
     setPageSizePreferencesLoaded(true);
   }, [initialData]);
 
@@ -169,7 +200,7 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
         blocks: blockPageSize, transactions: transactionPageSize,
         quorums: quorumPageSize,
       }));
-    } catch { /* Browser storage is optional. */ }
+    } catch { return; }
   }, [pageSizePreferencesLoaded, blockPageSize, transactionPageSize, quorumPageSize]);
 
   useEffect(() => {
@@ -183,7 +214,7 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
     if (!matchesSelection) return;
     const accepted = rememberChainSnapshot(restored);
     if (!accepted) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Restore only the verified browser snapshot matching the current selection.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSnapshot((current) => current ?? accepted);
   }, [pageSizePreferencesLoaded, serviceNodesOnly, ledgerOnly, blockPage, transactionPage,
     blockPageSize, transactionPageSize]);
@@ -234,9 +265,13 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
   const homepageBlocks: Block[] = ((homepageBlockLedger.data as BlocksPageSnapshot | null)?.rows ?? []).map((block) => ({
     ...block, age: age(block.timestamp, displayNow), size: bytes(block.size), difficulty: difficulty(block.difficulty),
   }));
+  const homeLedger = homepageTransactionLedger.data;
+  const currentTransactions = connection === "live" && liveNetwork?.synced === true && homeLedger?.height === liveNetwork.height
+    && (!liveNetwork.topHash || homeLedger.anchorHeight !== liveNetwork.height
+      || homeLedger.anchorHash.toLowerCase() === liveNetwork.topHash.toLowerCase());
   const homepageTransactions: Transaction[] = ((homepageTransactionLedger.data as TransactionsPageSnapshot | null)?.rows ?? []).map((tx) => ({
     ...tx, age: age(tx.timestamp, displayNow), size: bytes(tx.size),
-    confirmations: Math.max(tx.confirmations, (liveNetwork?.height ?? homepageTransactionLedger.data!.height) - tx.block + 1),
+    confirmations: currentTransactions ? tx.confirmations : null,
   }));
   const transactionPool = transactionPoolSnapshot
     ?? (snapshot?.transactionPool.available ? snapshot.transactionPool : null);
@@ -280,14 +315,14 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
   const latestQuorum = quorums?.records[0] ?? null;
   const serviceNodeHeight = selectedServiceNodesSnapshot?.height ?? 0;
   const currentServiceNodeTotal = serviceNodes?.total ?? 0;
-  const displayedDeregistration = deregisteredSnapshot?.live
-    ? deregisteredSnapshot
-    : snapshot?.deregisteredServiceNodes;
+  const displayedDeregistration = deregisteredSnapshot;
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- The empty fallback only recomputes a pure pagination slice.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const deregisteredNodes = displayedDeregistration?.nodes ?? [];
+  const deregisteredObservedAt = displayedDeregistration?.generatedAt ?? null;
   const deregisteredTotal = displayedDeregistration?.total ?? null;
   const deregisteredIndexedThrough = displayedDeregistration?.indexedThrough ?? null;
+  const deregisteredSourceHeight = displayedDeregistration?.sourceHeight ?? null;
   const lockedDeregisteredServiceNodeTotal = serviceNodes
     ? deregisteredNodes.filter((node) => node.unlockedAt > serviceNodeHeight && node.unlockHeightVerified === true).length
     : 0;
@@ -305,21 +340,22 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
   const activeEnd = statusShare(activeServiceNodes);
   const awaitingEnd = activeEnd + statusShare(awaitingServiceNodes);
   const offlineEnd = awaitingEnd + statusShare(decommissionedServiceNodes);
-  const minedSupply = snapshot?.network.minedSupply ?? null;
-  const stakingRatio = serviceNodes && minedSupply && minedSupply > 0
+  const supplyAt = snapshot?.network.supplyHeight;
+  const minedSupply = supplyAt != null && connection === "live" && serviceNodeStatus === "live" && liveNetwork?.synced
+    && serviceNodeHeight === liveNetwork.height && supplyAt <= liveNetwork.height && liveNetwork.height - supplyAt <= 5
+    && (!serviceNodes?.topHash || !liveNetwork.topHash || serviceNodes.topHash === liveNetwork.topHash)
+    && (!snapshot?.network.topHash || !liveNetwork.topHash || snapshot.network.topHash === liveNetwork.topHash)
+    ? snapshot?.network.minedSupply ?? null : null;
+  const stakingRatio = serviceNodes && minedSupply && minedSupply > 0 && serviceNodes.totalContributed <= minedSupply
     ? (serviceNodes.totalContributed / minedSupply) * 100
     : null;
   const stakingRatioWidth = Math.min(100, Math.max(0, stakingRatio ?? 0));
-  const filteredServiceNodes = useMemo(() => {
-    const nodes = [...(serviceNodes?.nodes || [])].sort((a, b) =>
-      b.lastRewardAt - a.lastRewardAt
-      || b.registeredAt - a.registeredAt
-      || a.publicKey.localeCompare(b.publicKey),
-    );
-    const searchTerm = serviceNodeQuery.trim().toLowerCase();
-    if (!searchTerm) return nodes;
-    return nodes.filter((node) => node.publicKey.toLowerCase().includes(searchTerm));
-  }, [serviceNodes, serviceNodeQuery]);
+  const nodeTools = useNodeTools(
+    serviceNodesOnly ? serviceNodes : null, serviceNodeHeight, serviceNodeObservedAt,
+    liveNetwork, serviceNodeQuery, displayNow, serviceNodeStatus === "live" && connection === "live"
+      && !isProvisionalSnapshot(selectedServiceNodesSnapshot),
+  );
+  const filteredServiceNodes = nodeTools.nodes;
   const serviceNodeLastPage = Math.max(0, Math.ceil(filteredServiceNodes.length / serviceNodePageSize) - 1);
   const paginatedServiceNodes = useMemo(
     () => filteredServiceNodes.slice(serviceNodePage * serviceNodePageSize, (serviceNodePage + 1) * serviceNodePageSize),
@@ -334,12 +370,12 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
   );
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clamp the homepage page when the live node list shrinks.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (homepageServiceNodePage > homepageServiceNodeLastPage) setHomepageServiceNodePage(homepageServiceNodeLastPage);
   }, [homepageServiceNodePage, homepageServiceNodeLastPage]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clamp the current page when the live list shrinks.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (serviceNodePage > serviceNodeLastPage) setServiceNodePage(serviceNodeLastPage);
   }, [serviceNodePage, serviceNodeLastPage]);
   const deregisteredNodeLastPage = Math.max(0, Math.ceil(deregisteredNodes.length / deregisteredNodePageSize) - 1);
@@ -349,18 +385,33 @@ export function useExplorer({ serviceNodesOnly = false, statisticsOnly = false, 
   );
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clamp the current page when the live list shrinks.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (deregisteredNodePage > deregisteredNodeLastPage) setDeregisteredNodePage(deregisteredNodeLastPage);
   }, [deregisteredNodePage, deregisteredNodeLastPage]);
 
+  const unlockingNodeLastPage = Math.max(0, Math.ceil((serviceNodes?.unlockingNodes.length ?? 0) / unlockingNodePageSize) - 1);
+  const paginatedUnlockingNodes = useMemo(
+    () => (serviceNodes?.unlockingNodes ?? []).slice(unlockingNodePage * unlockingNodePageSize, (unlockingNodePage + 1) * unlockingNodePageSize),
+    [serviceNodes, unlockingNodePage, unlockingNodePageSize],
+  );
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (unlockingNodePage > unlockingNodeLastPage) setUnlockingNodePage(unlockingNodeLastPage);
+  }, [unlockingNodePage, unlockingNodeLastPage]);
+
   useEffect(() => {
     if (!statisticsOnly || !serviceNodes || lifecycleInitialized) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Select the initial lifecycle view once live data arrives.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLifecycleInitialized(true);
+    if (window.location?.hash === "#network-upgrade") {
+      document.getElementById("network-upgrade")?.scrollIntoView({ behavior: "instant", block: "start" });
+      return;
+    }
     if (serviceNodes.exiting > 0) setLifecycleView("unlocking");
     else if (serviceNodes.decommissioned > 0) setLifecycleView("decommissioned");
-    setLifecycleInitialized(true);
   }, [statisticsOnly, serviceNodes, lifecycleInitialized]);
-  const { detail, detailPending, detailRenderKey, detailBackdropRef, openBlock, openTransaction, openServiceNode, closeDetail, search } = useDetails({ liveNetwork, serviceNodeHeight, query, setMessage, setSearchLoading, searchScope: blocksOnly ? "block" : transactionsOnly ? "transaction" : undefined });
+  const { detail, detailPending, detailRenderKey, detailBackdropRef, openBlock, openTransaction, openServiceNode, closeDetail, search } = useDetails({ liveNetwork: connection === "live" ? liveNetwork : null, serviceNodeHeight, query, setMessage, setSearchLoading, searchScope: blocksOnly ? "block" : transactionsOnly ? "transaction" : undefined });
 
-  return { displayNow, serviceNodeStatus, serviceNodeObservedAt, serviceNodesOnly, statisticsOnly, blocksOnly, transactionsOnly, ledger, homepageBlockLedger, homepageTransactionLedger, homepageBlocks, homepageTransactions, homepageServiceNodePage, homepageServiceNodePageSize, homepageServiceNodeLastPage, setHomepageServiceNodePage, setHomepageServiceNodePageSize, openSection, search, query, setQuery, searchLoading, message, connection, liveNetwork, serviceNodes, transactionPool, openTransaction, blockPage, blockPageSize, setBlockPage, setBlockPageSize, prefetchSnapshot, blocks, openBlock, snapshot, blocksSelectionMatches, transactionPage, transactionPageSize, setTransactionPage, setTransactionPageSize, transactions, transactionsSelectionMatches, activeEnd, awaitingEnd, offlineEnd, statusTotal, activeServiceNodes, unlockingServiceNodes, awaitingServiceNodes, decommissionedServiceNodes, lockedDeregisteredServiceNodeTotal, currentServiceNodeTotal, stakingRatio, stakingRatioWidth, minedSupply, setLifecycleView, lifecycleView, setDeregisteredNodePage, deregisteredTotal, deregisteredIndexedThrough, deregisteredNodes, deregisteredNodePage, deregisteredNodeLastPage, deregisteredNodePageSize, setDeregisteredNodePageSize, serviceNodeHeight, openServiceNode, paginatedDeregisteredNodes, serviceNodeQuery, setServiceNodeQuery, setServiceNodePage, filteredServiceNodes, awaitingServiceNodeRows, paginatedServiceNodes, serviceNodePage, serviceNodeLastPage, serviceNodePageSize, setServiceNodePageSize, latestQuorum, quorumPage, quorums, quorumPageSize, quorumLoading, changeQuorumPage, changeQuorumPageSize, homepageServiceNodes, detailPending, closeDetail, detail, detailBackdropRef, detailRenderKey };
+  return { unlockingNodePage, setUnlockingNodePage, unlockingNodePageSize, setUnlockingNodePageSize, unlockingNodeLastPage, paginatedUnlockingNodes, displayNow, serviceNodeStatus, serviceNodeObservedAt, serviceNodesOnly, statisticsOnly, blocksOnly, transactionsOnly, ledger, homepageBlockLedger, homepageTransactionLedger, homepageBlocks, homepageTransactions, homepageServiceNodePage, homepageServiceNodePageSize, homepageServiceNodeLastPage, setHomepageServiceNodePage, setHomepageServiceNodePageSize, openSection, search, query, setQuery, searchLoading, message, connection, liveNetwork, serviceNodes, transactionPool, openTransaction, blockPage, blockPageSize, setBlockPage, setBlockPageSize, prefetchSnapshot, blocks, openBlock, snapshot, blocksSelectionMatches, transactionPage, transactionPageSize, setTransactionPage, setTransactionPageSize, transactions, transactionsSelectionMatches, activeEnd, awaitingEnd, offlineEnd, statusTotal, activeServiceNodes, unlockingServiceNodes, awaitingServiceNodes, decommissionedServiceNodes, lockedDeregisteredServiceNodeTotal, currentServiceNodeTotal, stakingRatio, stakingRatioWidth, minedSupply, setLifecycleView, lifecycleView, setDeregisteredNodePage, deregisteredTotal, deregisteredIndexedThrough, deregisteredSourceHeight, deregisteredObservedAt, deregisteredStatus, deregisteredNodes, deregisteredNodePage, deregisteredNodeLastPage, deregisteredNodePageSize, setDeregisteredNodePageSize, serviceNodeHeight, openServiceNode, paginatedDeregisteredNodes, nodeTools, serviceNodeQuery, setServiceNodeQuery, setServiceNodePage, filteredServiceNodes, awaitingServiceNodeRows, paginatedServiceNodes, serviceNodePage, serviceNodeLastPage, serviceNodePageSize, setServiceNodePageSize, latestQuorum, quorumPage, quorums, quorumPageSize, quorumLoading, changeQuorumPage, changeQuorumPageSize, homepageServiceNodes, detailPending, closeDetail, detail, detailBackdropRef, detailRenderKey };
 }

@@ -61,7 +61,6 @@
 .fork-result-band p { margin:7px 0 0; color:var(--fork-label); font-size:14px; line-height:1.6; }
 .fork-details { border-top:1px solid var(--fork-rule); }
 .fork-details-link { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:15px 28px; border-top:1px solid var(--fork-rule); color:var(--fork-label); font-size:14px; line-height:1.5; }
-.fork-details-link>span:last-child { color:var(--fork-accent); }
 .fork-details-link:hover { background:rgba(100,255,203,.04); }
 .fork-details>summary { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:15px 28px; list-style:none; color:#d8ecdf; font-size:15px; cursor:pointer; }
 .fork-details>summary::-webkit-details-marker { display:none; }

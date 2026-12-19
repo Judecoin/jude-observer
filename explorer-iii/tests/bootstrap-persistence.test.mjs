@@ -10,7 +10,7 @@ async function stripped(path) {
   return ast.statements.filter((node) => !ts.isImportDeclaration(node)).map((node) => node.getFullText(ast)).join("\n");
 }
 const source = [await stripped("../app/explorer/snapshot-validation.ts"), await stripped("../worker/bootstrap-store.ts"),
-  await stripped("../worker/bootstrap.ts"), "module.exports={ExplorerSnapshotStore,explorerBootstrap,rememberBootstrapResponse,bootstrapCacheKey};"].join("\n");
+  await stripped("../worker/bootstrap.ts"), "module.exports={ExplorerSnapshotStore,explorerBootstrap,rememberBootstrapResponse,bootstrapCacheKey,warmExplorerSnapshots};"].join("\n");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const hash = (n) => n.toString(16).padStart(64, "0");
 
@@ -66,6 +66,12 @@ function harness(storage, { age = 0, unavailable = false, edgeCache } = {}) {
     cachedNetworkLiveResponse: (url) => invoke("network", url), cachedServiceNodesLiveResponse: (url) => invoke("serviceNodes", url),
     cachedQuorumLiveResponse: (url) => invoke("quorums", url), cachedTransactionPoolLiveResponse: (url) => invoke("transactionPool", url),
     cachedChainResponse: (_request, url) => invoke("chain", url), blocksPageResponse: (url) => invoke("blocks", url), transactionsPageResponse: (url) => invoke("transactions", url),
+    createNetworkLiveResponse: () => invoke("network", new URL("https://explorer.test/api/network")),
+    createServiceNodesLiveResponse: (url) => invoke("serviceNodes", url),
+    createQuorumLiveResponse: (url) => invoke("quorums", url),
+    createTransactionPoolLiveResponse: () => invoke("transactionPool", new URL("https://explorer.test/api/transaction-pool")),
+    createChainResponse: (url) => invoke("chain", url),
+    attachForkArchive: async (response) => response,
   });
   const store = new testModule.exports.ExplorerSnapshotStore({ storage });
   const env = { EXPLORER_SNAPSHOTS: { idFromName(name) { return name; }, get() { return store; } } };
@@ -103,6 +109,41 @@ test("new worker instances recover timestamped menu data even when edge cache an
   const statistics = await replacement.render("/statistics");
   assert.equal(statistics.chain.headerOnly, false);
   await replacement.settle();
+});
+
+test("scheduled collection prepares every menu before the first visitor and survives a cold region", async () => {
+  const { storage } = storageFixture();
+  const collector = harness(storage);
+  await collector.warmExplorerSnapshots(new URL("https://explorer.test"), collector.ctx, collector.env);
+  await collector.settle();
+  assert.equal(collector.calls.length, 10);
+  const visitor = harness(storage, { age: 60_000, unavailable: true });
+  for (const path of ["/", "/statistics", "/service-nodes", "/blocks", "/transactions"]) {
+    const page = await visitor.render(path);
+    assert.equal(page.network.network.height, 882000);
+    if (path === "/") {
+      assert.equal(page.blocks.rows.length, 10);
+      assert.equal(page.transactions.rows.length, 10);
+      assert.equal(page.serviceNodes.serviceNodes.total, 0);
+    } else if (path === "/blocks") assert.equal(page.blocks.rows.length, 50);
+    else if (path === "/transactions") assert.equal(page.transactions.rows.length, 50);
+    else assert.ok(page.serviceNodes);
+  }
+  await visitor.settle();
+});
+
+test("a failed scheduled collection keeps previous verified snapshots for new visitors", async () => {
+  const { storage } = storageFixture();
+  const first = harness(storage);
+  await first.warmExplorerSnapshots(new URL("https://explorer.test"), first.ctx, first.env);
+  await first.settle();
+  const outage = harness(storage, { age: 120_000, unavailable: true });
+  await outage.warmExplorerSnapshots(new URL("https://explorer.test"), outage.ctx, outage.env);
+  await outage.settle();
+  const page = await outage.render();
+  assert.equal(page.network.fetchedAt, first.network().fetchedAt);
+  assert.equal(page.blocks.rows.length, 10);
+  assert.equal(page.transactions.rows.length, 10);
 });
 
 test("persistent fallback starts even while an edge-cache lookup is stalled", async () => {

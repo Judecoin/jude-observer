@@ -3,9 +3,8 @@ import { compact } from "../formatters";
 
 export function StatNetworkVisual({ activeCount, connection }: { activeCount: number | null; connection: "loading" | "live" | "offline" }) {
   const visualId = useId().replace(/:/g, "");
-  const status = activeCount === null ? "Awaiting verified snapshot" : connection === "live" ? "Reported by mainnet" : "Last verified snapshot";
 
-  return <div className={`network-reactor stats-orbital connection-${connection}${activeCount === null ? " awaiting-snapshot" : " has-snapshot"}`} title={status} aria-label={activeCount === null ? "Awaiting a verified active Service Node count" : `${activeCount} active service nodes`}>
+  return <div className={`network-reactor stats-orbital connection-${connection}${activeCount === null ? " awaiting-snapshot" : " has-snapshot"}`} aria-label={activeCount === null ? "Active Service Node count unavailable" : `${activeCount} active service nodes`}>
     <svg className="stats-orbit-svg" viewBox="0 0 480 320" fill="none" aria-hidden="true">
       <defs>
         <radialGradient id={`${visualId}-aura`}><stop stopColor="#64ffd0" stopOpacity=".16" /><stop offset=".6" stopColor="#64ffd0" stopOpacity=".04" /><stop offset="1" stopColor="#64ffd0" stopOpacity="0" /></radialGradient>
@@ -32,6 +31,5 @@ export function StatNetworkVisual({ activeCount, connection }: { activeCount: nu
       </g>
     </svg>
     <div className="reactor-value stats-orbit-value"><strong className="notranslate" translate="no">{activeCount === null ? "—" : compact(activeCount)}</strong><span>{"ACTIVE SERVICE NODES"}</span></div>
-    <span className="sr-only">{status}</span>
   </div>;
 }

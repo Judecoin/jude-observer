@@ -1,6 +1,8 @@
 import { json } from "../responses";
-import { jsonRpc, rpcFetch } from "../rpc";
-import type { RpcHeader, DecodedBlock, RpcTransactions, RpcTransaction, DecodedTransaction } from "../rpc-types";
+import { jsonRpc, rpcFetchNode, trustedMainnetInfo } from "../rpc";
+import { validBlockHashes } from "../chain-details";
+import type { RpcHeader, DecodedBlock, RpcTransactions, RpcTransaction, DecodedTransaction, RpcInfo } from "../rpc-types";
+import { transactionExtra } from "../transaction-extra";
 
 export async function blockResponse(url: URL): Promise<Response> {
       const id = url.searchParams.get("id") || "";
@@ -11,26 +13,38 @@ export async function blockResponse(url: URL): Promise<Response> {
         const response = await jsonRpc("get_block", isHeight ? { height: Number(id) } : { hash: id.toLowerCase() });
         const header = response.data?.result?.block_header as RpcHeader | undefined;
         if (!header) return json({ error: "Block not found" }, 404);
-        const blockResult = response.data?.result || {};
+        const blockResult = response.data.result;
+        if (response.data.untrusted || blockResult.untrusted || blockResult.status !== "OK"
+          || !Number.isSafeInteger(header.height) || header.height < 0 || !/^[a-f0-9]{64}$/i.test(header.hash) || /^0+$/.test(header.hash)
+          || (isHeight ? header.height !== Number(id) : header.hash.toLowerCase() !== id.toLowerCase())) {
+          throw new Error("The returned block did not match the requested block");
+        }
         const parsedBlock: DecodedBlock = JSON.parse(blockResult.json || "{}");
-        const rawTransactionHashes = parsedBlock.tx_hashes ?? (header.num_txes === 0 ? [] : null);
-        const transactionHashes = Array.isArray(rawTransactionHashes)
-          && rawTransactionHashes.length === header.num_txes
-          && rawTransactionHashes.every((hash) => typeof hash === "string" && /^[a-f0-9]{64}$/i.test(hash))
-          && new Set(rawTransactionHashes.map((hash) => hash.toLowerCase())).size === rawTransactionHashes.length
+        const rawTransactionHashes = blockResult.tx_hashes ?? parsedBlock.tx_hashes ?? (header.num_txes === 0 ? [] : null);
+        const transactionHashes = validBlockHashes(rawTransactionHashes, header.num_txes)
+          && (parsedBlock.tx_hashes === undefined || (validBlockHashes(parsedBlock.tx_hashes, header.num_txes)
+            && parsedBlock.tx_hashes.every((hash, index) => hash.toLowerCase() === rawTransactionHashes[index].toLowerCase())))
           ? rawTransactionHashes.map((hash) => hash.toLowerCase()) : null;
         const minerHash = String(blockResult.miner_tx_hash || header.miner_tx_hash || "");
-        const minerResponse = minerHash ? await rpcFetch<RpcTransactions>("/get_transactions", {
-          method: "POST",
-          body: JSON.stringify({ txs_hashes: [minerHash], decode_as_json: true }),
-        }) : { data: { txs: [] } };
-        const minerRecord: Partial<RpcTransaction> = minerResponse.data?.txs?.[0] || {};
+        const [infoResponse, minerResponse] = await Promise.all([
+          rpcFetchNode<RpcInfo>(response.node, "/get_info").catch(() => null),
+          minerHash ? rpcFetchNode<RpcTransactions>(response.node, "/get_transactions", {
+            method: "POST",
+            body: JSON.stringify({ txs_hashes: [minerHash], decode_as_json: true }),
+          }).catch(() => null) : null,
+        ]);
+        const info = infoResponse?.data;
+        const tip = trustedMainnetInfo(info) ? info : null;
+        const orphan = header.orphan_status === true;
+        const confirmed = tip && blockResult.untrusted === false && header.height < tip.height
+          && (header.depth === undefined || header.depth === tip.height - header.height - 1)
+          && (header.height !== tip.height - 1 || header.hash.toLowerCase() === tip.top_block_hash.toLowerCase());
+        const miner = minerResponse?.data?.txs?.[0];
+        const minerRecord: Partial<RpcTransaction> = miner && !minerResponse?.data.untrusted && !miner.in_pool
+          && miner.tx_hash?.toLowerCase() === minerHash.toLowerCase() && miner.block_height === header.height ? miner : {};
         const minerTransaction: DecodedTransaction = JSON.parse(minerRecord.as_json || JSON.stringify(parsedBlock.miner_tx || {}));
         const extraBytes = Array.isArray(minerTransaction.extra) ? minerTransaction.extra : [];
-        const publicKeyOffset = extraBytes.findIndex((value: number, index: number) => value === 1 && extraBytes.length >= index + 33);
-        const txPublicKey = publicKeyOffset >= 0
-          ? extraBytes.slice(publicKeyOffset + 1, publicKeyOffset + 33).map((value: number) => value.toString(16).padStart(2, "0")).join("")
-          : "";
+        const { publicKey: txPublicKey } = transactionExtra(extraBytes);
         const outputs = (minerTransaction.vout || []).map((output, index: number) => ({
           index,
           amount: Number(output.amount || 0),
@@ -49,8 +63,10 @@ export async function blockResponse(url: URL): Promise<Response> {
           difficulty: header.difficulty,
           majorVersion: header.major_version,
           minorVersion: Number(header.minor_version || 0),
-          orphan: Boolean(header.orphan_status),
-          confirmations: Number(header.depth || 0) + 1,
+          orphan,
+          tipHeight: tip ? tip.height - 1 : undefined,
+          tipHash: tip?.top_block_hash,
+          confirmations: orphan ? 0 : confirmed ? tip.height - header.height : null,
           reward: Number(header.reward || 0),
           minerTransaction: {
             hash: minerHash,

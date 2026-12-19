@@ -1,12 +1,59 @@
 import { EXPLORER_PAGE_SIZE, JUDECOIN_EMISSION_API } from "./constants";
-import { cachedRpcFetchNode, cachedRpcFetch, cachedJsonRpc } from "./rpc";
+import { cachedRpcFetchNode, cachedRpcResult, hedgedRpcSource, jsonRpcNode, rpcFetchNode, trustedMainnetInfo, verifiedTip } from "./rpc";
 import type { RpcEmission, RpcInfo, RpcHeader } from "./rpc-types";
-import { chainHeaders, chainMinerHash, chainTransactionRecords, chainBlockDetails } from "./chain-details";
+import { chainHeaders, chainMinerHash, chainTransactionRecords, chainBlockDetails, resolveHeaderHashes } from "./chain-details";
 import { availableChainTransactionDetails } from "./transactions";
-import deregisteredHistory from "../data/deregistered-service-nodes.json";
 import { explorerPageSize } from "./pagination";
 import { json } from "./responses";
 import { forkNetworkSnapshot } from "./fork-network";
+
+function chainHeaderSnapshot(
+  blockPage: number, transactionPage: number, blockPageSize: number, transactionPageSize: number,
+  overviewOnly: boolean, minimumHeight?: number,
+) {
+  const key = ["chain:headers", blockPage, transactionPage, blockPageSize, transactionPageSize, overviewOnly, minimumHeight].join(":");
+  return cachedRpcResult(key, () => hedgedRpcSource(async (node, signal) => {
+    const { data: info } = await rpcFetchNode<RpcInfo>(node, "/get_info", { signal }, 4_500);
+    if (!trustedMainnetInfo(info)) throw new Error("A synchronized Judecoin mainnet node is unavailable");
+    const topHeight = info.height - 1;
+    if (minimumHeight !== undefined && topHeight < minimumHeight) {
+      throw new Error("Judecoin chain snapshot has not reached the requested tip");
+    }
+
+    const transactionScanSize = Math.max(160, transactionPageSize * 32);
+    const blockEnd = Math.max(0, topHeight - blockPage * blockPageSize);
+    const blockStart = Math.max(0, blockEnd - blockPageSize + 1);
+    const end = overviewOnly ? blockEnd : Math.max(0, topHeight - transactionPage * transactionScanSize);
+    const start = overviewOnly ? blockStart : Math.max(0, end - transactionScanSize + 1);
+    const reuseRange = blockStart >= start && blockEnd <= end;
+    async function range(first: number, last: number, transactions = true) {
+      const { data } = await jsonRpcNode(node, signal, "get_block_headers_range", {
+        start_height: first, end_height: last, fill_pow_hash: false,
+        ...(transactions ? { get_tx_hashes: true } : {}),
+      }, 6_000);
+      const result = data?.result;
+      if (result?.status !== "OK" || data.untrusted || result.untrusted !== false) throw new Error("Unverified chain header range");
+      return chainHeaders(result.headers, first, last);
+    }
+    const [headers, separateBlocks, separateTip] = await Promise.all([
+      range(start, end),
+      reuseRange ? null : range(blockStart, blockEnd),
+      end === topHeight || blockEnd === topHeight ? null : range(topHeight, topHeight, false),
+    ]);
+    const blockHeaders = separateBlocks ?? headers.slice(blockStart - start, blockEnd - start + 1);
+    const tipHeader = separateTip?.[0] ?? (end === topHeight ? headers.at(-1) : blockHeaders.at(-1));
+    if (!verifiedTip(info, tipHeader)) throw new Error("Inconsistent or stale Judecoin chain tip");
+    if (separateBlocks) {
+      for (const block of separateBlocks) {
+        const overlap = headers[block.height - start];
+        if (overlap && block.hash.toLowerCase() !== overlap.hash.toLowerCase()) {
+          throw new Error("Judecoin chain changed during header scan");
+        }
+      }
+    }
+    return { node, data: { info, headers, blockHeaders, tipHeader, topHeight, transactionScanSize } };
+  }));
+}
 
 async function chainSnapshot(
   blockPage = 0,
@@ -21,56 +68,23 @@ async function chainSnapshot(
 
   const emissionSnapshotPromise = overviewOnly ? Promise.resolve(null)
     : cachedRpcFetchNode<RpcEmission>(JUDECOIN_EMISSION_API, "", undefined, 2_500).catch(() => null);
-  const infoResponse = await cachedRpcFetch<RpcInfo>("/get_info");
-  const info = infoResponse.data;
-  if (info?.status !== "OK" || !Number.isInteger(info.height)) throw new Error("Invalid Judecoin node response");
-
-  const topHeight = Math.max(0, info.height - 1);
-  // A snapshot built from this info response cannot reach a newer requested
-  // tip. Reject before scanning or decoding a page that must be discarded.
-  if (Number.isInteger(minimumHeight) && topHeight < Number(minimumHeight)) {
-    throw new Error("Judecoin chain snapshot has not reached the requested tip");
+  const { node, data: { info, headers, blockHeaders, tipHeader, topHeight, transactionScanSize } } =
+    await chainHeaderSnapshot(blockPage, transactionPage, blockPageSize, transactionPageSize, overviewOnly, minimumHeight);
+  const selected: RpcHeader[] = [];
+  let count = 0;
+  if (!overviewOnly) {
+    for (let i = headers.length - 1; i >= 0 && count < transactionPageSize; i--) {
+      if (headers[i].num_txes === 0) continue;
+      selected.push(headers[i]);
+      count += headers[i].num_txes;
+    }
   }
-
-  const transactionScanSize = Math.max(160, transactionPageSize * 32);
-  const transactionEndHeight = Math.max(0, topHeight - transactionPage * transactionScanSize);
-  const startHeight = Math.max(0, transactionEndHeight - (transactionScanSize - 1));
-  const blockEndHeight = Math.max(0, topHeight - blockPage * blockPageSize);
-  const blockStartHeight = Math.max(0, blockEndHeight - (blockPageSize - 1));
-  const reuseTransactionHeaders = overviewOnly || (blockPage === 0 && transactionPage === 0);
-
-  const [headersResponse, blockHeadersResponse] = await Promise.all([
-    cachedJsonRpc("get_block_headers_range", {
-      start_height: overviewOnly ? blockStartHeight : startHeight,
-      end_height: overviewOnly ? blockEndHeight : transactionEndHeight,
-      fill_pow_hash: false,
-      get_tx_hashes: true,
-    }),
-    reuseTransactionHeaders ? null : cachedJsonRpc("get_block_headers_range", {
-      start_height: blockStartHeight,
-      end_height: blockEndHeight,
-      fill_pow_hash: false,
-      get_tx_hashes: true,
-    }),
-  ]);
-  const headers = chainHeaders(headersResponse.data?.result?.headers,
-    overviewOnly ? blockStartHeight : startHeight, overviewOnly ? blockEndHeight : transactionEndHeight);
-
-  const blockHeaders = reuseTransactionHeaders
-    ? headers.filter((header) => header.height >= blockStartHeight)
-    : chainHeaders(blockHeadersResponse?.data?.result?.headers, blockStartHeight, blockEndHeight);
-
-  const newest = [...headers].reverse();
-
-  const selectedTipHeader = headers.find((header) => header.height === topHeight)
-    ?? blockHeaders.find((header) => header.height === topHeight);
-
-  const tipHeaderPromise = selectedTipHeader ? Promise.resolve(selectedTipHeader)
-    : cachedJsonRpc("get_block_headers_range", {
-      start_height: topHeight, end_height: topHeight, fill_pow_hash: false,
-    }).then((response) => (response.data?.result?.headers || []).find((header: RpcHeader) => header.height === topHeight));
-  const latestBlockHeaders = [...blockHeaders].reverse().slice(0, blockPageSize);
-  const transactionBlocks = newest.filter((header) => header.num_txes > 0).slice(0, transactionPageSize);
+  const displayed = [...blockHeaders].reverse().slice(0, blockPageSize);
+  const resolved = overviewOnly ? displayed : await resolveHeaderHashes([...selected, ...displayed]);
+  const latestBlockHeaders = resolved.slice(selected.length);
+  const transactionBlocks = resolved.slice(0, selected.length);
+  const firstMissing = transactionBlocks.findIndex((header) => !header.tx_hashes);
+  if (firstMissing >= 0) transactionBlocks.length = firstMissing;
   const transactionGroups = transactionBlocks.map((header) => {
     return (Array.isArray(header.tx_hashes) ? header.tx_hashes : []).map((hash: string) => ({
       hash,
@@ -89,20 +103,20 @@ async function chainSnapshot(
   const minerHashes = latestBlockHeaders.map(chainMinerHash).filter((hash): hash is string => hash !== null);
   const transactionDetailsPromise = overviewOnly ? Promise.resolve([])
     : chainTransactionRecords([...requestedTxHashes, ...minerHashes]);
-  // Nodes without miner hashes can start their compatibility reads immediately.
-  const legacyHeaders = overviewOnly ? [] : latestBlockHeaders.filter((header) => !chainMinerHash(header));
+  const decodableHeaders = overviewOnly ? [] : latestBlockHeaders.filter((header) => !header.num_txes || header.tx_hashes);
+  const legacyHeaders = decodableHeaders.filter((header) => !chainMinerHash(header));
   const legacyDetailsPromise = chainBlockDetails(legacyHeaders, []);
-  const [emissionResponse, records, legacyDetails, tipHeader] = await Promise.all([
-    emissionSnapshotPromise, transactionDetailsPromise, legacyDetailsPromise, tipHeaderPromise,
+  const [emissionResponse, records, legacyDetails] = await Promise.all([
+    emissionSnapshotPromise, transactionDetailsPromise, legacyDetailsPromise,
   ]);
-  const modernHeaders = overviewOnly ? [] : latestBlockHeaders.filter((header) => chainMinerHash(header));
+  const modernHeaders = decodableHeaders.filter((header) => chainMinerHash(header));
   const modernDetails = await chainBlockDetails(modernHeaders, records);
   const detailsByHash = new Map([
     ...legacyHeaders.map((header, index) => [header.hash, legacyDetails[index]] as const),
     ...modernHeaders.map((header, index) => [header.hash, modernDetails[index]] as const),
   ]);
   const latestBlockDetails = overviewOnly ? [] : latestBlockHeaders.map((header) => detailsByHash.get(header.hash) ?? null);
-  if (!tipHeader || !Number.isInteger(tipHeader.timestamp)) throw new Error("Live chain tip header unavailable");
+  if (!verifiedTip(info, tipHeader)) throw new Error("Live chain tip is stale");
   const latestBlockTimestamp = Number(tipHeader.timestamp);
   const latestBlockAgeSeconds = latestBlockTimestamp > 0 ? Math.max(0, Math.floor(Date.now() / 1000) - latestBlockTimestamp) : Number.MAX_SAFE_INTEGER;
   const targetSeconds = Math.max(1, Number(info.target || 180));
@@ -112,14 +126,14 @@ async function chainSnapshot(
     trusted: false, page: quorumPage, pageSize: quorumPageSize, hasOlder: true, truncated: false, records: [], unavailable: ["Checkpoint", "Blink", "Pulse"],
   };
   const emissionRecord = emissionResponse?.data?.status === "success" ? emissionResponse.data?.data : null;
-  const minedSupply = Number(emissionRecord?.coinbase || 0);
-  const supplyHeight = Number(emissionRecord?.blk_no || 0);
-  const hasCurrentMinedSupply = Number.isFinite(minedSupply)
+  const minedSupply = emissionRecord?.coinbase ?? 0;
+  const supplyHeight = emissionRecord?.blk_no ?? -1;
+  const hasCurrentMinedSupply = !emissionResponse?.data.untrusted && Number.isInteger(minedSupply)
     && minedSupply > 0
-    && Number.isInteger(supplyHeight)
-    && Math.abs(supplyHeight - topHeight) <= 1_000;
+    && Number.isSafeInteger(supplyHeight) && supplyHeight > 0
+    && supplyHeight <= topHeight && topHeight - supplyHeight <= 5;
   const expectedHeights = new Map<string, number>();
-  for (const header of [...headers, ...latestBlockHeaders]) {
+  for (const header of [...headers, ...transactionBlocks, ...latestBlockHeaders]) {
     for (const hash of header.tx_hashes ?? []) {
       const key = hash.toLowerCase();
       if (expectedHeights.has(key) && expectedHeights.get(key) !== header.height) throw new Error("Ambiguous transaction inclusion");
@@ -134,7 +148,7 @@ async function chainSnapshot(
     const hash = String(record.tx_hash).toLowerCase();
     if (record.in_pool === true || expectedHeights.get(hash) !== record.block_height) transactionDetails.delete(hash);
   }
-  const pendingDetails = overviewOnly
+  const pendingDetails = overviewOnly || firstMissing >= 0
     || latestBlockDetails.length !== latestBlockHeaders.length
     || latestBlockDetails.some((block) => block == null)
     || requestedTxHashes.some((hash) => !transactionDetails.has(hash.toLowerCase()));
@@ -147,14 +161,15 @@ async function chainSnapshot(
     ...(pendingDetails ? { pendingDetails: true } : {}),
     ...(overviewOnly ? { headerOnly: true } : {}),
     source: "Judecoin mainnet",
-    node: new URL(infoResponse.node).hostname,
+    node: new URL(node).hostname,
     fetchedAt,
     network: {
       height: topHeight,
+      topHash: tipHeader.hash.toLowerCase(),
       difficulty: Number(info.difficulty || tipHeader.difficulty),
       targetSeconds,
       targetVerified: Number.isInteger(info.target) && Number(info.target) > 0,
-      hashrate: Number(info.difficulty || tipHeader.difficulty) / targetSeconds,
+      hashrate: hardFork >= 17 || topHeight >= 882_300 ? null : Number(info.difficulty || tipHeader.difficulty) / targetSeconds,
       hardFork,
       protocol: String(info.version || tipHeader.major_version),
       fork,
@@ -221,15 +236,6 @@ async function chainSnapshot(
     serviceNodesHeight: null,
     serviceNodes: null,
     quorums: quorumSnapshot,
-    deregisteredServiceNodes: {
-      total: deregisteredHistory.nodes.length,
-      page: 0,
-      pageSize: deregisteredHistory.nodes.length,
-      indexedThrough: deregisteredHistory.sourceHeight,
-      generatedAt: deregisteredHistory.generatedAt,
-      nodes: deregisteredHistory.nodes
-        .map((node) => ({ ...node, unlockHeightVerified: false })),
-    },
   };
 }
 

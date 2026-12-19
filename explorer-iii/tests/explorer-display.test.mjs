@@ -33,9 +33,10 @@ function render(overrides = {}) {
       unlockingNodes: [], decommissionedNodes: [], nodes: [] },
     blocks: [], transactions: [], homepageServiceNodes: [], awaitingServiceNodeRows: [],
     filteredServiceNodes: [], paginatedServiceNodes: [], serviceNodeHeight: 100,
+    paginatedUnlockingNodes: [], unlockingNodePage: 0, unlockingNodeLastPage: 0, unlockingNodePageSize: 50,
     deregisteredNodes: [node], paginatedDeregisteredNodes: [node], deregisteredTotal: 1,
-    deregisteredIndexedThrough: 100, deregisteredNodePage: 0, deregisteredNodeLastPage: 0,
-    deregisteredNodePageSize: 20, lifecycleView: "deregistered",
+    deregisteredSourceHeight: 100, deregisteredStatus: "live", deregisteredNodePage: 0, deregisteredNodeLastPage: 0,
+    deregisteredNodePageSize: 50, lifecycleView: "deregistered",
     activeEnd: 0, awaitingEnd: 0, offlineEnd: 0, statusTotal: 1, currentServiceNodeTotal: 0,
     activeServiceNodes: 0, unlockingServiceNodes: 0, awaitingServiceNodes: 0,
     decommissionedServiceNodes: 0, lockedDeregisteredServiceNodeTotal: 1,
@@ -65,12 +66,31 @@ test("the ledger labels archival schedules without presenting a current expiry",
 
 test("statistics distinguish unavailable snapshots from verified zero counts", () => {
   const unknown = render({ liveNetwork: null, serviceNodes: null, transactionPool: null, minedSupply: null });
-  assert.match(unknown, /Awaiting a verified snapshot/);
+  assert.doesNotMatch(unknown, /Awaiting a verified snapshot|Awaiting a verified ratio|Awaiting verified supply/);
   assert.doesNotMatch(unknown, />v0<|>0 B<|initial values are 0|>0\.00%<|>0\.00 kH\/s</);
   const verifiedZero = render({ transactionPool: { available: true, count: 0 }, minedSupply: 0, stakingRatio: 0 });
   assert.match(verifiedZero, /PENDING TRANSACTIONS<\/small><strong[^>]*>0<\/strong>/);
   assert.match(verifiedZero, /CURRENT SERVICE NODES<\/small><strong[^>]*>0<\/strong>/);
   assert.match(verifiedZero, /STAKING RATIO<\/small><strong[^>]*>0\.00%<\/strong>/);
+});
+
+test("recent block activity distinguishes missing height from genesis block zero", () => {
+  for (const snapshot of [null, { blocks: [] }]) {
+    const html = render({ snapshot });
+    assert.match(html, /LATEST · —/);
+    assert.doesNotMatch(html, /LATEST · 0/);
+  }
+  const html = render({ snapshot: { blocks: [{ height: 0, timestamp: 1_800_000_000, txs: 0, size: 100 }] } });
+  assert.match(html, /LATEST · 0/);
+  assert.match(html, /aria-label="Open block 0"/);
+});
+
+test("a requested detail keeps progress and cancel without technical loading prose", () => {
+  const html = render({ detailPending: { kind: "transaction", title: "Transaction Details", message: "Reading public transaction metadata from the Judecoin mainnet." } });
+  assert.match(html, /detail-request-mark transaction/);
+  assert.match(html, /Transaction Details/);
+  assert.match(html, /aria-label="Cancel detail request"/);
+  assert.doesNotMatch(html, /LIVE MAINNET QUERY|Reading public transaction metadata/);
 });
 
 
@@ -82,4 +102,26 @@ test("mainnet amount fixtures and eight-place fees retain their established publ
   assert.equal(feeJude(0), "0.00000000");
   assert.equal(bytes(1024), "1.0 KiB");
   assert.equal(bytes(null), "Not reported");
+});
+
+
+test("pending deregistration observations show neither historical 51 nor fabricated zero totals", () => {
+  const html = render({ deregisteredTotal: null, deregisteredSourceHeight: null,
+    deregisteredStatus: "loading", deregisteredNodes: [], paginatedDeregisteredNodes: [],
+    lockedDeregisteredServiceNodeTotal: 0, statusTotal: 7,
+  });
+  assert.doesNotMatch(html, /Awaiting current deregistration records|Synchronizing deregistration records|Updating saved observation|class="lifecycle-empty"/);
+  assert.match(html, /DEREGISTRATION RECORDS<\/small><button[^>]*>—<\/button>/);
+  assert.match(html, /Deregistered · Stake locked<\/dt><dd[^>]*>—<\/dd>/);
+  assert.match(html, /class="pie-core"><strong[^>]*>—<\/strong>/);
+  assert.doesNotMatch(html, /conic-gradient|>51<|Verified at block/);
+});
+
+test("deregistration refresh states keep verified rows without public status messages", () => {
+  for (const deregisteredStatus of ["loading", "syncing", "retrying", "live"]) {
+    const html = render({ deregisteredStatus, deregisteredObservedAt: "2026-11-19T12:00:00.000Z" });
+    assert.doesNotMatch(html, /Update delayed|Retrying automatically|Last verified at block|Verified at block|Refreshes every|Synchronizing deregistration records|Updating saved observation|Last successful observation|class="lifecycle-empty"/);
+    assert.match(html, /DEREGISTRATION RECORDS<\/small><button[^>]*>1<\/button>/);
+    assert.match(html, /30 min/);
+  }
 });

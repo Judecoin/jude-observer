@@ -77,9 +77,9 @@ function createHarness(clipboard) {
     },
   });
   const { IdentifierCell, ExplorerView, useExplorer } = testModule.exports;
-  const RenderIdentifier = () => {
+  const RenderIdentifier = (overrides = {}) => {
     cursor = 0; effects = [];
-    return IdentifierCell({ value: identifier, label: "transaction hash" });
+    return IdentifierCell({ value: identifier, label: "transaction hash", ...overrides });
   };
   const RenderView = (overrides = {}) => {
     cursor = 0; effects = [];
@@ -95,6 +95,22 @@ function copyButton(tree) {
   assert.equal(buttons.length, 1);
   return buttons[0];
 }
+
+test("primary menus retain their destinations and allow immediate native navigation", () => {
+  const harness = createHarness();
+  let closed = 0;
+  const tree = harness.RenderView({ closeDetail: () => { closed++; } });
+  const nav = findElements(tree, (element) => element.type === "nav" && element.props["aria-label"] === "Primary navigation")[0];
+  const labels = ["Home", "Service Nodes", "Statistics", "Blocks", "Transactions"];
+  const paths = ["/", "/service-nodes", "/statistics", "/blocks", "/transactions"];
+  for (let index = 0; index < labels.length; index++) {
+    const link = findElements(nav, (element) => element.props["aria-label"] === labels[index])[0];
+    assert.equal(link.type, "a");
+    assert.equal(link.props.href, paths[index]);
+    link.props.onClick({ preventDefault() { throw new Error("Menu clicks must reach the HTML page cache without waiting for a client router"); } });
+  }
+  assert.equal(closed, 5);
+});
 
 test("copy waits for successful clipboard writing and copies the full public identifier", async () => {
   let complete;
@@ -261,4 +277,62 @@ test("detail output lock columns are shown only for real locks and empty section
   const rows = findElements(locked, (element) => element.props?.className === "detail-output-row");
   assert.match(leafText(rows[0]), /881,234/);
   assert.equal(leafText(rows[1]).trim().endsWith("—"), true);
+});
+
+
+test("Service Nodes search supports Control and Command K", () => {
+  const harness = createHarness();
+  const tree = harness.RenderView({ serviceNodesOnly: true, closeDetail() {} });
+  const input = findElements(tree, (element) => element.type === "input" && element.props["aria-label"] === "Search Service Nodes by public key or staking address")[0];
+  assert.ok(input?.props.ref);
+  let focused = 0;
+  input.props.ref.current = { focus() { focused++; } };
+  const register = harness.effects().find((effect) => effect.toString().includes("focusSearch"));
+  const cleanup = register();
+  for (const modifiers of [{ ctrlKey: true }, { metaKey: true }]) {
+    [...harness.listeners.get("keydown")][0]({ key: "k", ...modifiers, preventDefault() {} });
+  }
+  assert.equal(focused, 2);
+  cleanup();
+});
+
+test("detail identifiers show and copy the complete public hash", async () => {
+  const writes = [];
+  const harness = createHarness({ writeText: async (value) => writes.push(value) });
+  const tree = harness.RenderIdentifier({ full: true, className: "detail-identifier" });
+  const text = findElements(tree, (element) => element.props?.className === "identifier-text")[0];
+  assert.equal(leafText(text), identifier);
+  await copyButton(tree).props.onClick({ stopPropagation() {} });
+  assert.deepEqual(writes, [identifier]);
+});
+
+test("pasting multiple rows opens batch search and switching back preserves entries and filter", () => {
+  const harness = createHarness();
+  const a = "a".repeat(64), b = "b".repeat(64);
+  let value = "", page = 5, intercepted = false;
+  const view = () => harness.RenderView({
+    serviceNodesOnly: true, serviceNodeQuery: value, setServiceNodeQuery(v) { value = v; },
+    setServiceNodePage(v) { page = v; },
+    nodeTools: { filter: "unlocking", filtering: true, turns: new Map(), entryCount: 2 },
+  });
+  const one = (tree, type) => findElements(tree, item => item.type === type)[0];
+  const toggle = tree => findElements(tree, item => item.props.className === "node-batch-toggle")[0];
+  const initial = view();
+  assert.equal(toggle(initial).props["aria-expanded"], false);
+  one(initial, "input").props.onPaste({
+    clipboardData: { getData: () => a + "\r\n" + b },
+    preventDefault() { intercepted = true; },
+    currentTarget: { value: "", selectionStart: 0, selectionEnd: 0 },
+  });
+  assert.ok(intercepted);
+  assert.equal(page, 0);
+  const expanded = view();
+  assert.equal(one(expanded, "textarea").props.value, a + "\n" + b);
+  assert.equal(toggle(expanded).props["aria-expanded"], true);
+  toggle(expanded).props.onClick();
+  const collapsed = view();
+  assert.equal(one(collapsed, "input").props.value, a + " " + b);
+  assert.equal(one(collapsed, "select").props.value, "unlocking");
+  toggle(collapsed).props.onClick();
+  assert.equal(one(view(), "textarea").props.value, a + "\n" + b);
 });

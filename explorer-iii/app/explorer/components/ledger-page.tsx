@@ -9,6 +9,7 @@ type LedgerPageProps = {
   ledger: ReturnType<typeof useLedgerRefresh>;
   blocksOnly: boolean;
   liveHeight: number | null;
+  liveHash?: string;
   displayNow?: number;
   query: string;
   setQuery: (query: string) => void;
@@ -20,10 +21,12 @@ type LedgerPageProps = {
   openTransaction: (hash: string, type?: string) => void;
 };
 
-export function LedgerPage({ ledger, blocksOnly, liveHeight, displayNow, query, setQuery, search, searchLoading, message, searchRef, openBlock, openTransaction }: LedgerPageProps) {
+export function LedgerPage({ ledger, blocksOnly, liveHeight, liveHash, displayNow, query, setQuery, search, searchLoading, message, searchRef, openBlock, openTransaction }: LedgerPageProps) {
   const { data, loading, error } = ledger;
   const blocks: Block[] = blocksOnly ? ((data as BlocksPageSnapshot | null)?.rows ?? []).map((row) => ({ ...row, age: age(row.timestamp, displayNow), size: bytes(row.size), difficulty: difficulty(row.difficulty) })) : [];
-  const transactions: Transaction[] = !blocksOnly ? ((data as TransactionsPageSnapshot | null)?.rows ?? []).map((row) => ({ ...row, age: age(row.timestamp, displayNow), size: bytes(row.size), confirmations: Math.max(row.confirmations, (liveHeight ?? data!.height) - row.block + 1) })) : [];
+  const current = liveHeight != null && data?.height === liveHeight
+    && (!liveHash || data.anchorHeight !== liveHeight || data.anchorHash.toLowerCase() === liveHash.toLowerCase());
+  const transactions: Transaction[] = !blocksOnly ? ((data as TransactionsPageSnapshot | null)?.rows ?? []).map((row) => ({ ...row, age: age(row.timestamp, displayNow), size: bytes(row.size), confirmations: current ? row.confirmations : null })) : [];
   const title = blocksOnly ? "Blocks" : "Transactions";
   const empty = !loading && !error && data?.rows.length === 0
     ? data.hasMore ? "No transactions in this block range. Continue to older blocks." : "No more confirmed transactions in this history."
@@ -41,9 +44,9 @@ export function LedgerPage({ ledger, blocksOnly, liveHeight, displayNow, query, 
     {message && <div className="search-message" role="status">{message}</div>}
     {error && <div className={data ? "ledger-note" : "ledger-error"} role={data ? "status" : "alert"}><span>{data ? `Showing the last verified records. ${error}` : error}</span></div>}
     {blocksOnly
-      ? <BlockRecords blocks={blocks} openBlock={openBlock} loadingMessage={loading ? "Fetching block records…" : undefined} />
-      : <TransactionRecords transactions={transactions} openTransaction={openTransaction} loadingMessage={loading ? "Fetching transaction records…" : empty} />}
-    {data?.pendingDetails && <p className="ledger-note" role="status">{"Verified block headers are shown. Additional details update in the background."}</p>}
+      ? <BlockRecords blocks={blocks} openBlock={openBlock}  />
+      : <TransactionRecords transactions={transactions} openTransaction={openTransaction} loadingMessage={empty} />}
+    {!blocksOnly && !current && ledger.cursor && !!data?.rows.length && <p className="ledger-note">Open a transaction to verify its current confirmation count.</p>}
     {data?.scanLimited && <p className="ledger-note">{"This page reached its block range limit. Continue to older blocks to find more transactions."}</p>}
     <LedgerPagination ledger={ledger} label={title} latestHref={blocksOnly ? "/blocks" : "/transactions"} />
   </section>;

@@ -66,9 +66,8 @@ async function withServiceNodeWorker(initialState, run) {
 
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (!url.hostname.endsWith("judecoin.com")
-      && url.hostname !== "node.judecoin.info"
-      && url.hostname !== "67.230.167.187") {
+    if (!url.hostname.endsWith("judecoin.pro")
+      && url.hostname !== "node.judecoin.info") {
       throw new Error(`Unexpected test fetch: ${url}`);
     }
     if (state.rpcDown) throw new Error("Judecoin RPC unavailable");

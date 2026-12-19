@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction, RefObject } from "react";
 import type { ChainSnapshot, ServiceNodesLiveSnapshot } from "../../explorer-types";
 import { useEffect } from "react";
+import { needsTipCheck, type ClientHead } from "./use-network-refresh";
 import { fetchSnapshot, fetchSnapshotWithRetry } from "../requests";
 import { rememberChainSnapshot, isProvisionalSnapshot, rememberServiceNodesSnapshot } from "../snapshot-store";
 import { isNewerHeightSnapshot, shouldAcceptChainSnapshot } from "../snapshot-validation";
@@ -11,6 +12,7 @@ type ChainRefreshOptions = {
   pageSizePreferencesLoaded: boolean;
   snapshotParams: (overrides?: Partial<Record<"blockPage" | "blockPageSize" | "transactionPage" | "transactionPageSize" | "quorumPage" | "quorumPageSize", number>>, tip?: number) => URLSearchParams;
   highestKnownHeightRef: RefObject<number>;
+  headRef?: RefObject<ClientHead>;
   setSnapshot: Dispatch<SetStateAction<ChainSnapshot | null>>;
   setServiceNodesLive: Dispatch<SetStateAction<ServiceNodesLiveSnapshot | null>>;
   setConnection: Dispatch<SetStateAction<"live" | "loading" | "offline">>;
@@ -26,6 +28,11 @@ type ChainRefreshOptions = {
 
 function commitChainSnapshot(data: ChainSnapshot, options: ChainRefreshOptions) {
   const { highestKnownHeightRef, setSnapshot, setServiceNodesLive, setConnection } = options;
+  const guard = options.headRef?.current;
+  if (guard) {
+    if (guard.checking || needsTipCheck(guard, data) || data.network.height < (guard.head?.network.height ?? 0)) return;
+    if (!guard.head || data.network.height > guard.head.network.height || !guard.head.network.topHash) guard.head = data;
+  }
   highestKnownHeightRef.current = Math.max(highestKnownHeightRef.current, data.network.height);
   const acceptedChain = rememberChainSnapshot(data) || data;
   setSnapshot((current) => !current || isProvisionalSnapshot(current) || shouldAcceptChainSnapshot(current, acceptedChain)
@@ -64,11 +71,9 @@ export function useChainRefresh(options: ChainRefreshOptions) {
       const params = snapshotParams({}, highestKnownHeightRef.current);
       const overviewParams = new URLSearchParams(params);
       overviewParams.set("overview", "1");
-      // Render validated headers immediately while the independent full request
-      // decodes rewards, transaction types, fees and input/output counts.
       if (!overviewOnly) void fetchSnapshot(overviewParams).then((data) => {
         if (active) commitChainSnapshot(data, options);
-      }).catch(() => { /* The full read can still succeed independently. */ });
+      }).catch(() => {});
       try {
         const data = overviewOnly ? await fetchSnapshot(overviewParams) : await fetchSnapshotWithRetry(params, 1);
         if (active) commitChainSnapshot(data, options);
@@ -77,8 +82,6 @@ export function useChainRefresh(options: ChainRefreshOptions) {
         if (active) setConnection("offline");
       } finally {
         inFlight = false;
-        // Complete background snapshots may poll less often; incomplete data
-        // and first-load failures still recover without another block.
         if (active) retryTimer = window.setTimeout(loadSnapshot, nextDelay);
       }
     };
@@ -95,8 +98,8 @@ export function useChainRefresh(options: ChainRefreshOptions) {
       window.clearTimeout(retryTimer);
       document.removeEventListener("visibilitychange", resume);
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- Track the selection values used by snapshotParams without restarting on every render.
-  }, [serviceNodesOnly, pageSizePreferencesLoaded, blockPage, blockPageSize, transactionPage, transactionPageSize, successPollDelayMs, overviewOnly]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highestKnownHeightRef, serviceNodesOnly, pageSizePreferencesLoaded, blockPage, blockPageSize, transactionPage, transactionPageSize, successPollDelayMs, overviewOnly]);
 
   useEffect(() => {
     if (serviceNodesOnly) return;
@@ -113,7 +116,7 @@ export function useChainRefresh(options: ChainRefreshOptions) {
         overviewParams.set("overview", "1");
         if (!overviewOnly) void fetchSnapshot(overviewParams).then((data) => {
           if (active) commitChainSnapshot(data, options);
-        }).catch(() => { /* Keep the current verified rows visible. */ });
+        }).catch(() => {});
         const data = overviewOnly ? await fetchSnapshot(overviewParams) : await fetchSnapshotWithRetry(params, 1);
         if (!active) return;
         commitChainSnapshot(data, options);
@@ -129,6 +132,6 @@ export function useChainRefresh(options: ChainRefreshOptions) {
       active = false;
       window.clearTimeout(retryTimer);
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- An overview reaching the target must not cancel its still-pending full detail request.
-  }, [serviceNodesOnly, pageSizePreferencesLoaded, knownChainHeight, blockPage, blockPageSize, transactionPage, transactionPageSize, overviewOnly]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highestKnownHeightRef, serviceNodesOnly, pageSizePreferencesLoaded, knownChainHeight, blockPage, blockPageSize, transactionPage, transactionPageSize, overviewOnly]);
 }

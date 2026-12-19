@@ -160,8 +160,9 @@ test("network overview identifies historical page samples and suppresses mismatc
   const empty = renderToStaticMarkup(React.createElement(NetworkOverview, props({
     network: null, serviceNodes: null, snapshot: null, latestQuorum: null,
   })));
-  assert.match(empty, /Block intervals appear after this page is verified\./);
-  assert.match(empty, /No verified membership sample/);
+  assert.match(empty, /class="interval-empty"><span aria-hidden="true">—<\/span>/);
+  assert.match(empty, /aria-label="No verified Service Node Testing quorum sample\."/);
+  assert.doesNotMatch(empty, /Block intervals appear after this page is verified|No verified membership sample/);
   assert.doesNotMatch(empty, /verified intervals|sample mean|100\.0% active|NaN|Infinity/);
 });
 
@@ -200,4 +201,30 @@ test("every plotted bar opens its actual block and every visible quorum dot open
 test("a chart reference line requires a verified protocol target", () => {
   const tree = InspectNetworkOverview(props({ network: { ...network, targetVerified: false } }));
   assert.equal(elements(tree, (element) => element.props?.className === "interval-target").length, 0);
+});
+
+test("a missing activation proof cannot restore mining metrics on a PoS-height network", () => {
+  const tip = { ...network, hardFork: 17, height: 909952, protocol: "4.1.0-release", hashrate: 5555 };
+  for (const phase of ["unverified", "activated", undefined]) {
+    const html = renderToStaticMarkup(React.createElement(NetworkOverview, props({
+      network: { ...tip, fork: phase ? { phase } : undefined },
+    })));
+    assert.match(html, phase === "activated" ? /Pure PoS/ : /Verifying/);
+    assert.match(html, /4\.1\.0/);
+    assert.doesNotMatch(html, /HASH RATE|H\/s|5\.56 k/);
+  }
+});
+
+test("the overview labels the Core release independently of the reporting node and protocol", () => {
+  assert.equal(constants.JUDE_CORE_VERSION, "4.1.0");
+  assert.equal(constants.JUDE_RELEASE_VERSION, "v" + constants.JUDE_CORE_VERSION);
+  for (const protocol of ["4", "17", "4.0.0-release", "unknown", null]) {
+    const html = renderToStaticMarkup(React.createElement(NetworkOverview, props({
+      network: protocol == null ? null : { ...network, protocol, hardFork: 17 },
+    })));
+    const cards = html.slice(html.indexOf('class="metrics network-metrics"'));
+    assert.match(cards, /<small>Core version<\/small><strong[^>]*>4\.1\.0<\/strong>/);
+    assert.equal((cards.match(/<strong/g) || []).length, 4);
+    assert.doesNotMatch(cards, /<span|Reporting node|Node version|Active protocol|4\.0\.0/);
+  }
 });

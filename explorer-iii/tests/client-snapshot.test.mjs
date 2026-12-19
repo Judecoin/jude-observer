@@ -182,6 +182,7 @@ function createExplorerHarness({ stored = {}, browser = {}, globals = {}, route 
   const window = { ...browser, localStorage: {
     getItem: (key) => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
+    removeItem: (key) => storage.delete(key),
   } };
   const { useExplorer } = loadClientSnapshotHelpers(window, hooks, ["useExplorer"], globals);
   const Render = () => { cursor = 0; effects = []; return useExplorer(route); };
@@ -191,8 +192,6 @@ function createExplorerHarness({ stored = {}, browser = {}, globals = {}, route 
 function restorePageSizeSettings(stored = {}) {
   const { Render, getEffects, storage } = createExplorerHarness({ stored });
   const initial = Render();
-  // Exercise the browser preference effects while leaving independent live
-  // feeds idle. API, refresh, and snapshot behavior have separate tests.
   const restore = getEffects().find((effect) => effect.toString().includes("page-sizes") && effect.toString().includes("getItem"));
   assert.ok(restore, "Missing browser page-size restore effect");
   restore();
@@ -213,7 +212,8 @@ test("a fresh browser uses ten homepage records while retaining specialized ledg
     assert.equal(settings.homepageServiceNodePageSize, 10);
     assert.equal(settings.quorumPageSize, 10);
     assert.equal(settings.serviceNodePageSize, 50);
-    assert.equal(settings.deregisteredNodePageSize, 20);
+    assert.equal(settings.deregisteredNodePageSize, 50);
+    assert.equal(settings.unlockingNodePageSize, 50);
   }
   assert.deepEqual(JSON.parse(storage.get("jude-explorer-page-sizes:v3")), { blocks: 10, transactions: 10, quorums: 10 });
 });
@@ -251,6 +251,147 @@ test("homepage Service Node pages cover the complete live list independently and
   view = harness.Render();
   assert.equal(view.homepageServiceNodePage, 1);
   assert.equal(view.homepageServiceNodes.length, 3);
+});
+
+test("PoS history stays visible after the first node refresh without changing normal Statistics", () => {
+  const snapshot = serviceNodesSnapshot();
+  const first = snapshot.serviceNodes.nodes[0];
+  Object.assign(first, { unlocking: true, unlockAt: 900_050 });
+  Object.assign(snapshot.serviceNodes, { exiting: 1, unlockingNodes: [first] });
+  for (const hash of ["", "#network-upgrade"]) {
+    const targets = [];
+    const harness = createExplorerHarness({
+      route: { statisticsOnly: true, initialData: { serviceNodes: snapshot } },
+      browser: { location: { hash } },
+      globals: { document: { getElementById(id) { return { scrollIntoView() { targets.push(id); } }; } } },
+    });
+    harness.Render();
+    const init = () => harness.getEffects().find(fn => fn.toString().includes("setLifecycleInitialized"))();
+    init();
+    const view = harness.Render();
+    assert.equal(view.lifecycleView, hash ? null : "unlocking");
+    init();
+    assert.deepEqual(targets, hash ? ["network-upgrade"] : []);
+  }
+});
+
+test("pending-unlock pages show fifty rows, retain every node and clamp when the live list shrinks", () => {
+  const verified = serviceNodesSnapshot();
+  const liveNodes = Array.from({ length: 101 }, (_, index) => ({
+    ...serviceNode(index), unlocking: true, unlockAt: 900_000 + index,
+  }));
+  const nodes = liveNodes.map(({ publicKey, contributed, registeredAt, lastRewardAt, unlockAt }) =>
+    ({ publicKey, contributed, registeredAt, lastRewardAt, unlockAt }));
+  const updateNodes = (count) => Object.assign(verified.serviceNodes, {
+    total: count, active: count, funded: count, exiting: count, pageSize: count,
+    totalContributed: count * 23_600_000_000_000, awaitingNodes: [],
+    nodes: liveNodes.slice(0, count), unlockingNodes: nodes.slice(0, count),
+  });
+  updateNodes(nodes.length);
+  const harness = createExplorerHarness({ route: { statisticsOnly: true, initialData: { serviceNodes: verified } } });
+  let view = harness.Render();
+  assert.equal(view.unlockingNodePageSize, 50);
+  assert.equal(view.unlockingNodeLastPage, 2);
+  const allKeys = [];
+  for (let page = 0; page < 3; page++) {
+    view.setUnlockingNodePage(page);
+    view = harness.Render();
+    assert.equal(view.paginatedUnlockingNodes.length, page === 2 ? 1 : 50);
+    allKeys.push(...view.paginatedUnlockingNodes.map((node) => node.publicKey));
+    assert.equal(view.deregisteredNodePage, 0);
+    assert.equal(view.serviceNodePage, 0);
+  }
+  assert.deepEqual(allKeys, nodes.map((node) => node.publicKey));
+
+  view.setUnlockingNodePageSize(10);
+  view.setUnlockingNodePage(0);
+  view = harness.Render();
+  assert.equal(view.paginatedUnlockingNodes.length, 10);
+  assert.equal(view.unlockingNodeLastPage, 10);
+  view.setUnlockingNodePage(10);
+  view = harness.Render();
+  assert.equal(view.paginatedUnlockingNodes[0].publicKey, nodes[100].publicKey);
+
+  updateNodes(7);
+  harness.Render();
+  const clamp = harness.getEffects().find((effect) => effect.toString().includes("unlockingNodePage > unlockingNodeLastPage"));
+  assert.ok(clamp); clamp();
+  view = harness.Render();
+  assert.equal(view.unlockingNodePage, 0);
+  assert.equal(view.unlockingNodeLastPage, 0);
+  assert.deepEqual([...view.paginatedUnlockingNodes].map((node) => node.publicKey), nodes.slice(0, 7).map((node) => node.publicKey));
+
+  updateNodes(0);
+  view = harness.Render();
+  assert.equal(view.unlockingNodeLastPage, 0);
+  assert.equal(view.paginatedUnlockingNodes.length, 0);
+});
+
+test("deregistration pages default to fifty and stay reachable after a smaller page size and live shrink", async () => {
+  const nodes = Array.from({ length: 51 }, (_, index) => ({
+    publicKey: (index + 1).toString(16).padStart(64, "0"),
+    registeredAt: 800_000 + index, unlockedAt: 900_000 + index,
+    contributions: 1, unlockHeightVerified: true,
+  }));
+  let snapshot = { live: true, status: "live", total: nodes.length, sourceHeight: 867_200,
+    indexedThrough: 867_200, generatedAt: new Date().toISOString(), unresolvedKeyImages: 0, nodes };
+  const timers = new Map();
+  let timerId = 0;
+  const harness = createExplorerHarness({
+    route: { statisticsOnly: true },
+    browser: {
+      setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, delay }); return id; },
+      clearTimeout(id) { timers.delete(id); },
+    },
+    globals: { AbortController, fetch: async () => Response.json(snapshot),
+      document: { hidden: false, addEventListener() {}, removeEventListener() {} } },
+  });
+  harness.Render();
+  const refresh = harness.getEffects().find((effect) => effect.toString().includes('fetch("/api/deregistered-service-nodes"'));
+  assert.ok(refresh);
+  const cleanup = refresh();
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    let view = harness.Render();
+    assert.equal(view.deregisteredNodePageSize, 50);
+    assert.equal(view.deregisteredNodeLastPage, 1);
+    assert.equal(view.paginatedDeregisteredNodes.length, 50);
+    const allKeys = [...view.paginatedDeregisteredNodes].map((node) => node.publicKey);
+    view.setDeregisteredNodePage(1);
+    view = harness.Render();
+    assert.equal(view.paginatedDeregisteredNodes.length, 1);
+    allKeys.push(...view.paginatedDeregisteredNodes.map((node) => node.publicKey));
+    assert.deepEqual(allKeys, nodes.map((node) => node.publicKey));
+    assert.equal(view.unlockingNodePage, 0);
+
+    view.setDeregisteredNodePageSize(5);
+    view.setDeregisteredNodePage(0);
+    view = harness.Render();
+    assert.equal(view.paginatedDeregisteredNodes.length, 5);
+    assert.equal(view.deregisteredNodeLastPage, 10);
+    view.setDeregisteredNodePage(10);
+    view = harness.Render();
+    assert.equal(view.paginatedDeregisteredNodes[0].publicKey, nodes[50].publicKey);
+
+    snapshot = { ...snapshot, sourceHeight: snapshot.sourceHeight + 1, total: 7, nodes: nodes.slice(0, 7) };
+    const scheduled = [...timers.values()];
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].delay, 5_000);
+    timers.clear();
+    await scheduled[0].callback();
+    harness.Render();
+    const clamp = harness.getEffects().find((effect) => effect.toString().includes("deregisteredNodePage > deregisteredNodeLastPage"));
+    assert.ok(clamp); clamp();
+    view = harness.Render();
+    assert.equal(view.deregisteredTotal, 7);
+    assert.equal(view.deregisteredNodePage, 1);
+    assert.equal(view.deregisteredNodeLastPage, 1);
+    assert.deepEqual([...view.paginatedDeregisteredNodes].map((node) => node.publicKey), nodes.slice(5, 7).map((node) => node.publicKey));
+    assert.equal(view.unlockingNodePage, 0);
+    assert.equal(view.unlockingNodePageSize, 50);
+  } finally {
+    cleanup?.();
+  }
 });
 
 test("the redesigned homepage replaces the old automatic five-row preference", () => {
@@ -663,4 +804,181 @@ test("overview-only homepage chart refresh keeps SSR rows visible and never star
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(current.network.height, 102); assert.equal(calls.length, 2); assert.ok(calls.every((url) => url.includes("overview=1")));
   for (const cleanup of cleanups) cleanup?.();
+});
+
+test("a new statistics view never presents the bundled 51-record archive as a current count", () => {
+  const chain = chainSnapshot();
+  chain.deregisteredServiceNodes = {
+    total: 51, page: 0, pageSize: 51, indexedThrough: 877_780,
+    generatedAt: "2026-10-12T14:10:48.056Z",
+    nodes: Array.from({ length: 51 }, (_, index) => ({ publicKey: String(index), unlockedAt: 950_000 })),
+  };
+  const harness = createExplorerHarness({ route: { statisticsOnly: true, initialData: { chain } } });
+  const result = harness.Render();
+  assert.equal(result.deregisteredTotal, null);
+  assert.equal(result.deregisteredNodes.length, 0);
+  assert.equal(result.deregisteredStatus, "loading");
+});
+
+function tipSnapshot(height, hash, age = 0) {
+  const data = chainSnapshot({ height, fetchedAt: new Date(Date.now() - age).toISOString() });
+  data.network.topHash = hash.repeat(64);
+  return data;
+}
+
+function tipEvidence(candidate, overrides = {}) {
+  return {
+    height: candidate.network.height, topHash: candidate.network.topHash, fetchedAt: new Date().toISOString(),
+    sync: { state: "matched", matched: 2, responding: 2, total: 2 },
+    ...overrides,
+  };
+}
+
+function branchHarness(previous, responder) {
+  const timers = new Map();
+  const calls = [];
+  let timerId = 0;
+  const harness = createExplorerHarness({
+    route: { initialData: { network: previous, chain: previous, serviceNodes: serviceNodesSnapshot({ height: previous.network.height }), renderedAt: Date.now() } },
+    stored: {
+      "judecoin:verified-chain:v1": JSON.stringify(previous),
+      "judecoin:verified-service-nodes:v1": "old",
+      "judecoin:verified-quorums:v1": "old",
+      "judecoin:verified-deregistration:v1": "old",
+      "jude-explorer-page-sizes:v3": "keep",
+    },
+    browser: {
+      setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, delay }); return id; },
+      clearTimeout(id) { timers.delete(id); },
+    },
+    globals: {
+      URLSearchParams, AbortController, document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+      fetch: async (url) => { calls.push(url); return Response.json(await responder(url)); },
+    },
+  });
+  harness.Render();
+  const run = (token) => {
+    const effect = harness.getEffects().find((callback) => callback.toString().includes(token));
+    assert.ok(effect, "Missing " + token + " effect");
+    return effect();
+  };
+  return { ...harness, calls, timers, run };
+}
+
+test("corroborated rollback and equal-height replacement clear only abandoned data and reset the next minimum tip", async () => {
+  for (const height of [98, 100]) {
+    const previous = tipSnapshot(100, "a", 4_000);
+    const candidate = tipSnapshot(height, "b");
+    const harness = branchHarness(previous, (url) => url === "/api/network-stats" ? tipEvidence(candidate) : candidate);
+    const cleanup = harness.run("refreshNetwork");
+    await new Promise((resolve) => setImmediate(resolve));
+    cleanup();
+    const view = harness.Render();
+    assert.deepEqual(harness.calls, ["/api/network", "/api/network-stats"]);
+    assert.equal(view.connection, "live");
+    assert.equal(view.liveNetwork.height, height);
+    assert.equal(view.liveNetwork.topHash, candidate.network.topHash);
+    assert.equal(view.snapshot, null);
+    assert.equal(view.serviceNodes, null);
+    for (const key of ["chain", "service-nodes", "quorums", "deregistration"]) {
+      assert.equal(harness.storage.has("judecoin:verified-" + key + ":v1"), false);
+    }
+    assert.equal(harness.storage.get("jude-explorer-page-sizes:v3"), "keep");
+    assert.equal(JSON.parse(harness.storage.get("judecoin:verified-network:v1")).network.topHash, candidate.network.topHash);
+    const reload = harness.run("loadSnapshot");
+    await new Promise((resolve) => setImmediate(resolve));
+    reload();
+    assert.equal(new URL(harness.calls.at(-1), "https://example.test").searchParams.get("tip"), String(height));
+    assert.equal(harness.Render().snapshot.network.topHash, candidate.network.topHash);
+  }
+});
+
+test("a lagging node, stale evidence, disagreement or a single source cannot force a rollback", async () => {
+  const previous = tipSnapshot(100, "a", 4_000);
+  const candidate = tipSnapshot(98, "b");
+  const evidence = tipEvidence(candidate);
+  let response;
+  const harness = branchHarness(previous, (url) => url === "/api/network-stats" ? response : candidate);
+  for (const invalid of [
+    { sync: { state: "matched", matched: 1, responding: 1, total: 1 } },
+    ...["lagging", "stale", "conflict", "partial", "unavailable"].map((state) => ({ sync: { ...evidence.sync, state } })),
+    { fetchedAt: new Date(Date.now() - 60_000).toISOString() },
+    { fetchedAt: new Date(Date.now() + 60_000).toISOString() },
+    { fetchedAt: new Date(Date.now() - 6_000).toISOString() },
+    { height: 99 }, { topHash: "c".repeat(64) },
+  ]) {
+    response = { ...evidence, ...invalid };
+    const cleanup = harness.run("refreshNetwork");
+    await new Promise((resolve) => setImmediate(resolve));
+    const retry = [...harness.timers.values()][0];
+    assert.ok(retry);
+    harness.timers.clear();
+    await retry.callback();
+    assert.deepEqual(harness.calls.splice(0), ["/api/network", "/api/network-stats", "/api/network"], "Repeat polls must throttle verification calls");
+    cleanup();
+    const view = harness.Render();
+    assert.equal(view.connection, "loading");
+    assert.equal(view.liveNetwork.topHash, previous.network.topHash);
+    assert.equal(view.snapshot.network.height, 100);
+    assert.ok(harness.storage.has("judecoin:verified-chain:v1"));
+  }
+});
+
+test("normal advancement makes no stats request, and a conflicting chain read cannot bypass network verification", async () => {
+  const previous = tipSnapshot(100, "a", 4_000);
+  const different = tipSnapshot(100, "b");
+  const advanced = tipSnapshot(101, "c");
+  const harness = branchHarness(previous, (url) => url === "/api/network" ? advanced : different);
+  const cleanupChain = harness.run("loadSnapshot");
+  await new Promise((resolve) => setImmediate(resolve));
+  cleanupChain();
+  assert.equal(harness.Render().snapshot.network.topHash, previous.network.topHash);
+  const cleanupNetwork = harness.run("refreshNetwork");
+  await new Promise((resolve) => setImmediate(resolve));
+  cleanupNetwork();
+  assert.equal(harness.Render().liveNetwork.height, 101);
+  assert.equal(harness.calls.includes("/api/network-stats"), false);
+});
+
+test("malformed tip hashes, conflicting visible headers and invalid reward indices fail snapshot validation", () => {
+  const { isValidChainSnapshot, isValidServiceNodesSnapshot } = loadClientSnapshotHelpers();
+  const chain = tipSnapshot(100, "a");
+  assert.equal(isValidChainSnapshot(chain), true);
+  chain.network.topHash = "bad";
+  assert.equal(isValidChainSnapshot(chain), false);
+  chain.network.topHash = "a".repeat(64);
+  chain.blocks = [{ height: 100, hash: "b".repeat(64), timestamp: 1, txs: 0, size: 1, difficulty: 10, fee: 0, reward: 10, inputs: 0, outputs: 1 }];
+  assert.equal(isValidChainSnapshot(chain), false);
+  chain.blocks[0].hash = chain.network.topHash;
+  assert.equal(isValidChainSnapshot(chain), true);
+  const service = serviceNodesSnapshot();
+  service.serviceNodes.topHash = chain.network.topHash;
+  service.serviceNodes.nodes[0].rewardIndex = 0xffffffff;
+  assert.equal(isValidServiceNodesSnapshot(service), true);
+  service.serviceNodes.nodes[0].rewardIndex = 0x100000000;
+  assert.equal(isValidServiceNodesSnapshot(service), false);
+  service.serviceNodes.nodes[0].rewardIndex = 1;
+  service.serviceNodes.topHash = "incorrect";
+  assert.equal(isValidServiceNodesSnapshot(service), false);
+});
+
+test("a late pre-recovery chain response cannot replace or delete an in-flight request for the new branch", async () => {
+  const reads = [];
+  const functions = loadClientSnapshotHelpers({ setTimeout, clearTimeout }, {}, ["fetchSnapshot", "clearChainRequests"], {
+    AbortController, fetch: () => new Promise((resolve) => reads.push(resolve)),
+  });
+  const params = new URLSearchParams({ tip: "100", overview: "1" });
+  const stale = functions.fetchSnapshot(params);
+  functions.clearChainRequests();
+  const fresh = functions.fetchSnapshot(params);
+  assert.equal(reads.length, 2);
+  reads[0](Response.json(tipSnapshot(100, "a")));
+  await assert.rejects(stale, /Chain changed/);
+  const deduplicated = functions.fetchSnapshot(params);
+  assert.equal(reads.length, 2);
+  reads[1](Response.json(tipSnapshot(100, "b")));
+  assert.equal((await fresh).network.topHash, "b".repeat(64));
+  assert.equal((await deduplicated).network.topHash, "b".repeat(64));
+  assert.equal((await functions.fetchSnapshot(params)).network.topHash, "b".repeat(64));
+  assert.equal(reads.length, 2);
 });

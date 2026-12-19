@@ -2,9 +2,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { scanStakeRange, resolveDeregisteredNodes, validateHeaders } from "../worker/deregistration.ts";
 
 const RPC_NODES = [
-  "http://node1.judecoin.com:16061",
+  "http://node1.judecoin.pro:16061",
+  "http://node2.judecoin.pro:16061",
   "http://node.judecoin.info:16061",
-  "http://67.230.167.187:16061",
 ];
 const INDEX_PATH = new URL("../data/service-node-stake-index.json", import.meta.url);
 const OUTPUT_PATH = new URL("../data/deregistered-service-nodes.json", import.meta.url);
@@ -50,9 +50,6 @@ const jsonRpc = async (method, params = {}) => {
   return data.result;
 };
 
-// Reuse a range when scanStakeRange splits it to stay within its transaction
-// budget. Prefetch independent RPC batches with a small, bounded concurrency;
-// the scanner still validates every requested transaction before committing.
 let headerRange = [];
 const transactionRequests = new Map();
 const queuedBatches = [];
@@ -84,8 +81,6 @@ function prefetchTransactions(hashes) {
     });
     for (const hash of batch) {
       const transaction = pending.then((transactions) => transactions.get(hash));
-      // A speculative batch may finish before its range is scanned; failures
-      // remain attached to the promise and are rethrown when the scanner reads.
       transaction.catch(() => undefined);
       transactionRequests.set(hash, transaction);
     }

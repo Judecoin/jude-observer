@@ -31,7 +31,6 @@ async function render(path = "/", { cacheEntries = [], onUpstreamFetch } = {}) {
       { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
       { waitUntil(job) { jobs.push(job); }, passThroughOnException() {} },
     );
-    // Finish streamed SSR while the request's upstream/cache fixtures are active.
     const body = await response.arrayBuffer();
     await Promise.allSettled(jobs);
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
@@ -87,7 +86,6 @@ function assertNoHiddenColumnRules(css, classes) {
   for (const rule of cssRules(css)) {
     if (!/(?:^|;)\s*display\s*:\s*none(?:\s*!important)?\s*(?:;|$)/.test(rule.declarations)) continue;
     for (const selector of rule.selectors) {
-      // Removing a generated label does not remove its real ledger field.
       if (/::?(?:before|after)\b/.test(selector)) continue;
       const isColumn = selector.includes(":nth-child") && classes.some((className) => selector.includes(`.${className}`));
       assert.equal(isColumn, false, `Ledger columns must remain visible: ${selector}`);
@@ -328,14 +326,13 @@ test("never server-renders fabricated fallback chain data", async () => {
   const html = await response.text();
   assert.doesNotMatch(page, /fallbackBlocks|fallbackTransactions/);
   assert.doesNotMatch(html, /840164|2\.84 kH\/s|4\.82 G/);
-  assert.match(html, /Fetching block records…/);
-  assert.match(html, /Fetching transaction records…/);
+  assert.doesNotMatch(visibleText(html), /Fetching (?:block|transaction) records|Awaiting data/i);
   assert.doesNotMatch(visibleText(html), /\bloading\b|\bN\/A\b|NaN|Infinity/i);
   assert.doesNotMatch(html, /\bRPC\b/i);
   assert.match(page, /const homepageBlocks: Block\[\] = \(\(homepageBlockLedger\.data as BlocksPageSnapshot \| null\)\?\.rows \?\? \[\]\)\.map/);
   assert.match(page, /const homepageTransactions: Transaction\[\] = \(\(homepageTransactionLedger\.data as TransactionsPageSnapshot \| null\)\?\.rows \?\? \[\]\)\.map/);
-  assert.match(page, /loadingMessage=\{!homepageBlockLedger\.data \? homepageBlockLedger\.error \|\| "Fetching block records…" : undefined\}/);
-  assert.match(page, /loadingMessage=\{!homepageTransactionLedger\.data \? homepageTransactionLedger\.error \|\| "Fetching transaction records…"/);
+  assert.match(page, /loadingMessage=\{!homepageBlockLedger\.data \? homepageBlockLedger\.error \|\| undefined : undefined\}/);
+  assert.match(page, /loadingMessage=\{!homepageTransactionLedger\.data \? homepageTransactionLedger\.error \|\| undefined/);
 });
 
 test("renders an accurate statistics command center", async () => {
@@ -402,8 +399,6 @@ test("keeps the complete primary navigation and groups Statistics after Service 
     const routeHtml = await (await render(route)).text();
     assert.ok(new RegExp(`aria-label="${destination}"[^>]*aria-current="page"`).test(routeHtml));
   }
-  assert.match(page, /<Link prefetch=\{true\}[^>]*href="\/service-nodes"/);
-  assert.match(page, /<NavigationLabel>\{"Statistics"\}<\/NavigationLabel>/);
   const quorumIndex = page.indexOf('id="quorums"');
   const homeServiceNodesIndex = page.indexOf('id="home-service-nodes"');
   assert.ok(homeServiceNodesIndex >= 0 && quorumIndex > homeServiceNodesIndex);
@@ -427,7 +422,7 @@ test("preserves every network metric and keeps wide ledgers independently scroll
   for (const field of ["block-size-card", "block-size-value", "block-size-limit"]) {
     assert.ok(page.includes(field), `Missing block-size field: ${field}`);
   }
-  assert.match(page, /MEDIAN BLOCK WEIGHT/);
+  assert.match(page, /Median block weight/);
   assert.match(page, /<NetworkOverview network=\{liveNetwork\}/);
   assert.equal(cssProperty(css, ".table-card", "overflow-x"), "auto");
   assert.match(css, /@media\s*\(max-width:\s*\d+px\)/);
@@ -447,18 +442,35 @@ test("keeps all eight network metrics in the approved visual between the origina
   assert.ok(start >= 0 && end > start);
   const metrics = html.slice(start, end);
   const labels = [...metrics.matchAll(/<small>([\s\S]*?)<\/small>/g)].map((match) => visibleText(match[1]));
-  for (const label of ["CHAIN HEIGHT", "NETWORK HASH RATE", "NETWORK DIFFICULTY", "TARGET BLOCK TIME", "LATEST BLOCK AGE", "ACTIVE SERVICE NODES", "MEDIAN BLOCK WEIGHT", "JUDE VERSION"]) {
+  for (const label of ["CHAIN HEIGHT", "Consensus", "Network difficulty", "TARGET BLOCK TIME", "LATEST BLOCK AGE", "ACTIVE SERVICE NODES", "Median block weight", "Core version"]) {
     assert.equal(labels.filter((value) => value === label).length, 1, `Missing or duplicated network metric: ${label}`);
   }
   assert.match(metrics, /class="network-bento"/);
   assert.match(metrics, /class="chain-interval-section"/);
   assert.match(metrics, /class="quorum-orbit-visual/);
-  assert.match(metrics, /Block intervals appear after this page is verified\./);
-  assert.match(metrics, /No verified membership sample/);
+  assert.doesNotMatch(visibleText(metrics), /Block intervals appear after this page is verified|No verified membership sample|Awaiting sample|No verified ratio/);
+  assert.match(metrics, /class="interval-empty"/);
   assert.ok(html.indexOf('class="hero shell"') < start);
   assert.ok(start < html.indexOf('id="blocks"'));
   assert.doesNotMatch(html, /class="[^"]*\b(?:nav-rail|workspace-bar)\b/);
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+});
+
+test("keeps live network health compact and moves the activation record to Statistics", async () => {
+  const home = await (await render()).text();
+  const stats = await (await render("/statistics")).text();
+  const panel = home.match(/<section class="network-health shell"[\s\S]*?<\/section>/)?.[0];
+  assert.ok(panel);
+  assert.ok(home.indexOf(panel) < home.indexOf('id="blocks"'));
+  for (const label of ["24h transactions", "Avg. block time", "Total staked", "Staking ratio", "Latest checkpoint"]) {
+    assert.ok(panel.includes(label));
+  }
+  assert.match(panel, /class="section-link" href="\/statistics#network-upgrade">VIEW POS HISTORY →<\/a>/);
+  assert.match(stats, /<dt>Core version<\/dt><dd[^>]+>4\.1\.0<\/dd>/);
+  assert.doesNotMatch(home + stats, /↗|Reporting node/);
+  assert.doesNotMatch(home, /id="network-upgrade"|NETWORK HASH RATE|NaN|Infinity/);
+  assert.match(stats, /id="network-upgrade"/);
+  assert.doesNotMatch(stats, /class="network-health shell"/);
 });
 
 test("paginates the Service Node list with 50 rows by default", async () => {
@@ -468,10 +480,11 @@ test("paginates the Service Node list with 50 rows by default", async () => {
     readProductionSource(new URL("../worker/index.ts", import.meta.url)),
   ]);
   const html = await response.text();
-  assert.match(html, /<h2>Service Node Overview<\/h2>/);
-  assert.match(html, /Search by node public key/);
+  assert.equal(firstHeading(html), "Service Node Overview");
+  assert.match(html, /Public key or staking address/);
   assert.match(page, /filteredServiceNodes/);
-  assert.match(page, /TOTAL NODES:/);
+  assert.doesNotMatch(html, /TOTAL NODES:/);
+  assert.match(html, /<small>Total nodes<\/small>/);
   assert.match(page, /RESULTS:/);
   assert.doesNotMatch(page, /of \$\{compact\(snapshot\.serviceNodes\.nodes\.length\)\} nodes/);
   assert.ok(page.indexOf('className="service-node-search"') < page.indexOf('className="staking-stats"'));
@@ -493,7 +506,32 @@ test("paginates the Service Node list with 50 rows by default", async () => {
   assert.doesNotMatch(worker, /rank\(a\) - rank\(b\)/);
 });
 
-test("all six Service Node summaries protect unknown values and retain verified numeric zeros", async () => {
+test("node tools keep the safety warning accessible and separate uptime proofs from estimates", async () => {
+  const html = await (await render("/service-nodes")).text();
+  assert.match(html, /aria-controls="node-search-help"[^>]+aria-expanded="false"/);
+  assert.match(html, /aria-describedby="node-batch-guide node-search-safety"/);
+  assert.match(html, /Never enter a seed or private key/);
+  assert.match(html, /<span[^>]*>Proof age<\/span>/);
+  assert.match(html, /<span[^>]*>Last reward ↓<\/span>/);
+  assert.match(html, /<span[^>]*>Est. next<\/span>/);
+  assert.doesNotMatch(html, /class="node-table-note"|TOTAL NODES:/);
+});
+
+test("batch search and timing guidance are discoverable on first render without opening help", async () => {
+  const html = await (await render("/service-nodes")).text();
+  const toolbar = html.slice(html.indexOf('class="node-toolbar"'), html.indexOf('class="staking-stats"'));
+  const guide = toolbar.match(/<p id="node-batch-guide">([\s\S]*?)<\/p>/)?.[1];
+  assert.ok(guide);
+  assert.match(visibleText(guide), /100 full public keys or staking addresses/);
+  assert.match(visibleText(guide), /commas or line breaks/);
+  assert.match(toolbar, /aria-controls="node-search" aria-expanded="false"/);
+  assert.match(toolbar, /Batch search/);
+  assert.ok(html.indexOf('id="node-batch-guide"') > html.indexOf('class="node-toolbar"'));
+  assert.match(html, /older than 2 hours/);
+  assert.match(html, /Estimated time to the next reward/);
+});
+
+test("all five Service Node summaries protect unknown values and retain verified numeric zeros", async () => {
   const response = await render("/service-nodes");
   assert.equal(response.status, 200);
   const html = await response.text();
@@ -505,14 +543,14 @@ test("all six Service Node summaries protect unknown values and retain verified 
     .map((match) => [match[1], visibleText(match[2])]);
 
   assert.deepEqual(valuesFrom(summary), [
-    ["TOTAL SERVICE NODES", "—"],
-    ["ACTIVE NODES", "—"],
-    ["STAKING REQUIREMENT", "— JUDE"],
-    ["TOTAL STAKED", "— JUDE"],
-    ["UNLOCKING NODES", "—"],
-    ["DECOMMISSIONED NODES", "—"],
+    ["Total nodes", "—"],
+    ["Active nodes", "—"],
+    ["Decommissioned", "—"],
+    ["Required stake", "— JUDE"],
+    ["Total staked", "— JUDE"],
   ]);
-  assert.equal((summary.match(/class="notranslate" translate="no"/g) || []).length, 6);
+  assert.equal((summary.match(/class="notranslate" translate="no"/g) || []).length, 5);
+  assert.doesNotMatch(summary, /UNLOCKING NODES|unlocking-stat/);
   assert.doesNotMatch(visibleText(summary), /\bloading\b|\bN\/A\b|\b0\b/i);
 
   const source = await readProductionSource(new URL("../app/page.tsx", import.meta.url));
@@ -530,23 +568,26 @@ test("all six Service Node summaries protect unknown values and retain verified 
   const verifiedStart = verified.indexOf('<div class="staking-stats">');
   const verifiedSummary = verified.slice(verifiedStart, verified.indexOf("</div>", verifiedStart) + "</div>".length);
   assert.deepEqual(valuesFrom(verifiedSummary), [
-    ["TOTAL SERVICE NODES", "0"], ["ACTIVE NODES", "0"],
-    ["STAKING REQUIREMENT", "0 JUDE"], ["TOTAL STAKED", "0 JUDE"],
-    ["UNLOCKING NODES", "0"], ["DECOMMISSIONED NODES", "0"],
+    ["Total nodes", "0"], ["Active nodes", "0"],
+    ["Decommissioned", "0"],
+    ["Required stake", "0 JUDE"], ["Total staked", "0 JUDE"],
   ]);
-  assert.equal((verifiedSummary.match(/class="notranslate" translate="no"/g) || []).length, 6);
+  assert.equal((verifiedSummary.match(/class="notranslate" translate="no"/g) || []).length, 5);
+  assert.doesNotMatch(verifiedSummary, /UNLOCKING NODES|unlocking-stat/);
 });
 
-test("paginates deregistration records at 20 rows while fetching the complete history", async () => {
+test("paginates current deregistration and pending-unlock records at fifty rows without injecting the historical archive", async () => {
   const [page, worker] = await Promise.all([
     readProductionSource(new URL("../app/page.tsx", import.meta.url)),
     readProductionSource(new URL("../worker/index.ts", import.meta.url)),
   ]);
-  assert.match(page, /deregisteredNodePageSize, setDeregisteredNodePageSize\] = useState\(20\)/);
+  assert.match(page, /deregisteredNodePageSize, setDeregisteredNodePageSize\] = useState\(50\)/);
+  assert.match(page, /unlockingNodePageSize, setUnlockingNodePageSize\] = useState\(50\)/);
   assert.match(page, /paginatedDeregisteredNodes/);
+  assert.match(page, /paginatedUnlockingNodes/);
   assert.match(page, /deregisteredNodes\.slice\(deregisteredNodePage \* deregisteredNodePageSize/);
-  assert.match(page, /deregisteredNodes\.length > 20/);
-  assert.match(worker, /pageSize: deregisteredHistory\.nodes\.length/);
+  assert.match(page, /deregisteredNodes\.length > 0/);
+  assert.doesNotMatch(worker, /deregisteredServiceNodes: \{\s*total: deregisteredHistory/);
   assert.doesNotMatch(worker, /deregisteredNodes\.slice\(deregisteredNodePage \* deregisteredNodePageSize/);
 });
 
@@ -630,9 +671,9 @@ test("preserves authoritative transaction classification and multi-node pool val
   const worker = await readProductionSource(new URL("../worker/index.ts", import.meta.url));
   assert.match(worker, /function classifyTransaction/);
   assert.match(worker, /sn_state_change\?\.type/);
-  assert.match(worker, /Promise\.allSettled\([\s\S]*get_transaction_pool/);
-  assert.match(worker, /candidate\.height === synchronizedHeight/);
-  assert.match(worker, /observation\.nodes\.length >= 2 && poolDetails\.has\(hash\)/);
+  assert.match(worker, /Promise\.any\(pairs\)/);
+  assert.match(worker, /pool\.height !== highestObservedHeight/);
+  assert.match(worker, /second\.transactions\.has\(hash\) && \(first\.details\.has\(hash\) \|\| second\.details\.has\(hash\)\)/);
   assert.doesNotMatch(worker, /rawExtra.*deregistration|extraBytes.*deregistration/i);
 });
 
@@ -744,7 +785,8 @@ test("loads and preserves verified testing-quorum data independently", async () 
   assert.match(quorumSection, /quorums\?\.truncated/);
   assert.match(quorumSection, /Older quorum history exists\. Select a larger page size to reach earlier heights\./);
   assert.doesNotMatch(quorumSection, /Loading live quorum data|"N\/A"/);
-  assert.match(html, /Awaiting quorum records/);
+  assert.doesNotMatch(visibleText(html), /Awaiting quorum records/);
+  assert.match(quorumSection, /quorums && quorums\.records\.length === 0 && <div[^>]*>No quorum records in this range\./);
 
   assert.match(worker, /const QUORUM_CACHE_FRESH_MS = 15_000/);
   assert.match(worker, /const MAX_QUORUM_PAGE = 10_000/);
@@ -793,7 +835,12 @@ test("refreshes every live feed without overlapping requests or clearing good da
   assert.doesNotMatch(page, /throw new Error\("Stale Service Node data"\)/);
   assert.match(page, /function isNewerHeightSnapshot/);
   assert.doesNotMatch(page, /setInterval|clearInterval|networkPreviewCache|transactionPoolCache/);
-  assert.doesNotMatch(page, /setSnapshot\(null\)|setNetworkPreview\(null\)|setTransactionPoolSnapshot\(null\)|setServiceNodesLive\(null\)/);
+  const replacement = page.match(/const onReplacement = useMemo\([\s\S]*?\}, \[resetLedger, resetBlocks, resetTransactions\]\);/)?.[0];
+  assert.ok(replacement, "A verified branch change must discard the displaced branch");
+  for (const reset of ["setSnapshot(null)", "setServiceNodesLive(null)", "setTransactionPoolSnapshot(null)", "resetTransactions(replacement)"]) {
+    assert.ok(replacement.includes(reset));
+  }
+  assert.doesNotMatch(page.replace(replacement, ""), /setSnapshot\(null\)|setNetworkPreview\(null\)|setTransactionPoolSnapshot\(null\)|setServiceNodesLive\(null\)/);
 });
 
 test("serves one strict real-time Service Node definition with private browser caching", async () => {
@@ -805,7 +852,7 @@ test("serves one strict real-time Service Node definition with private browser c
   const builderEnd = worker.indexOf("async function serviceNodesLiveSnapshot", builderStart);
   const builder = worker.slice(builderStart, builderEnd);
   assert.match(worker, /url\.pathname === "\/api\/service-nodes-live"/);
-  assert.equal((worker.match(/serviceNodes: buildServiceNodesSnapshot\(currentServiceNodeStates, topHeight\)/g) || []).length, 1);
+  assert.equal((worker.match(/serviceNodes: \{\s*\.\.\.buildServiceNodesSnapshot\(currentServiceNodeStates, topHeight\),\s*\.\.\.\(trustedMainnetInfo\(info\) \? \{ topHash: info\.top_block_hash\.toLowerCase\(\) \}/g) || []).length, 1);
   assert.equal((worker.match(/serviceNodes: buildServiceNodesSnapshot\(currentServiceNodeStates, serviceNodeTopHeight\)/g) || []).length, 0);
   assert.match(worker, /if \(!Array\.isArray\(serviceNodeStates\)\)/);
   assert.match(worker, /const SERVICE_NODES_CACHE_FRESH_MS = 5_000/);
@@ -817,7 +864,7 @@ test("serves one strict real-time Service Node definition with private browser c
   const compiledWorker = ts.transpileModule(worker, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
   }).outputText;
-  assert.match(compiledWorker, /Promise\.all\(\[[\s\S]*rpcFetchNode\(node, "\/get_info", undefined, 35_000\)[\s\S]*rpcFetchNode\(node, "\/json_rpc", init\)/);
+  assert.match(compiledWorker, /Promise\.all\(\[[\s\S]*rpcFetchNode\(node, "\/get_info", \{ signal \}, 35_000\)[\s\S]*rpcFetchNode\(node, "\/json_rpc", \{ \.\.\.init, signal \}\)/);
   assert.match(worker, /info\?\.mainnet !== true \|\| info\?\.nettype !== "mainnet"/);
   assert.match(worker, /minimumHeight: Number\.isInteger\(requestedTip\)/);
   assert.match(worker, /createServiceNodesLiveResponse\(new URL\(url\.toString\(\)\)\)/);
@@ -999,7 +1046,7 @@ test("the Statistics visual distinguishes an unknown count from verified zero an
   const html = await response.text();
   assert.match(html, /class="network-reactor stats-orbital/);
   assert.match(html, /ACTIVE SERVICE NODES/);
-  assert.match(html, /aria-label="Awaiting a verified active Service Node count"/);
+  assert.match(html, /aria-label="Active Service Node count unavailable"/);
   const source = await readProductionSource(new URL("../app/explorer/components/stat-network-visual.tsx", import.meta.url));
   const compiled = ts.transpileModule(`${source}\nexport { StatNetworkVisual };`, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
@@ -1009,13 +1056,14 @@ test("the Statistics visual distinguishes an unknown count from verified zero an
   const { StatNetworkVisual } = testModule.exports;
   const unknown = renderToStaticMarkup(React.createElement(StatNetworkVisual, { activeCount: null, connection: "loading" }));
   assert.match(unknown, /class="notranslate" translate="no">—<\/strong>/);
-  assert.doesNotMatch(unknown, /aria-label="0 active service nodes"|Reported by mainnet/);
+  assert.doesNotMatch(unknown, /aria-label="0 active service nodes"|Reported by mainnet|Awaiting verified snapshot/);
   for (const activeCount of [0, 439]) {
     for (const connection of ["live", "offline"]) {
       const verified = renderToStaticMarkup(React.createElement(StatNetworkVisual, { activeCount, connection }));
       assert.ok(verified.includes(`aria-label="${activeCount} active service nodes"`));
       assert.ok(verified.includes(`class="notranslate" translate="no">${activeCount}</strong>`));
-      assert.ok(verified.includes(connection === "live" ? "Reported by mainnet" : "Last verified snapshot"));
+      assert.ok(verified.includes(`connection-${connection}`));
+      assert.doesNotMatch(verified, /Reported by mainnet|Last verified snapshot/);
       assert.match(verified, /<svg[^>]*aria-hidden="true"/);
     }
   }

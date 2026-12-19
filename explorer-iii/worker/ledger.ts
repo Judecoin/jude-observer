@@ -1,6 +1,7 @@
 import type { BlocksPageSnapshot, ChainSnapshot, TransactionsPageSnapshot } from "../app/explorer-types";
 import { explorerPageSize } from "./pagination";
-import { cachedJsonRpc, cachedRpcFetch, jsonRpc, rpcFetch, rpcFetchNode } from "./rpc";
+import { cachedRpcFetch, cachedRpcResult, hedgedRpcSource, jsonRpcNode, rpcFetchNode, trustedMainnetInfo } from "./rpc";
+import { CHAIN_HASH_LOOKUP_LIMIT, resolveHeaderHashes, validBlockHashes } from "./chain-details";
 import type { DecodedTransaction, RpcHeader, RpcInfo, RpcTransaction, RpcTransactions } from "./rpc-types";
 import { json } from "./responses";
 import { verifiedChainTransactionDetails } from "./transactions";
@@ -69,8 +70,6 @@ function decodeLedgerCursor(raw: string, kind: LedgerKind): LedgerCursor {
   }
 }
 
-// A complete, contiguous range is required before moving a cursor. An RPC node
-// silently truncating a response must never cause missing history records.
 function verifiedLedgerHeaders(raw: unknown, start: number, end: number): RpcHeader[] {
   if (!Array.isArray(raw) || raw.length !== end - start + 1) {
     throw new LedgerError("The node returned an incomplete block range. Retry this page.");
@@ -88,24 +87,39 @@ function verifiedLedgerHeaders(raw: unknown, start: number, end: number): RpcHea
     }
     heights.add(header.height);
   }
-  return [...raw].sort((left, right) => right.height - left.height);
+  const ordered: RpcHeader[] = [...raw].sort((left, right) => right.height - left.height);
+  for (let i = 0; i + 1 < ordered.length; i++) {
+    const previous = ordered[i].prev_hash;
+    if (previous !== undefined && (typeof previous !== "string" || previous.toLowerCase() !== ordered[i + 1].hash.toLowerCase())) {
+      throw new LedgerError("The node returned disconnected block headers. Retry this page.");
+    }
+  }
+  return ordered;
 }
 
 function ledgerTransactionHashes(header: RpcHeader) {
   const hashes = header.tx_hashes ?? (header.num_txes === 0 ? [] : null);
-  if (!Array.isArray(hashes) || hashes.length !== header.num_txes
-    || hashes.some((hash) => typeof hash !== "string" || !LEDGER_HASH.test(hash))
-    || new Set(hashes.map((hash) => hash.toLowerCase())).size !== hashes.length) {
+  if (!validBlockHashes(hashes, header.num_txes)) {
     throw new LedgerError("Transaction hashes are incomplete for a block. Retry this page.");
   }
   return hashes.map((hash) => hash.toLowerCase());
 }
 
-async function ledgerHeaderRange(start: number, end: number) {
-  const response = await cachedJsonRpc("get_block_headers_range", {
-    start_height: start, end_height: end, fill_pow_hash: false, get_tx_hashes: true,
-  });
-  return verifiedLedgerHeaders(response.data?.result?.headers, start, end);
+async function ledgerHeaderRange(node: string, start: number, end: number, anchorHash?: string, signal?: AbortSignal) {
+  const read = async () => {
+    const response = await jsonRpcNode(node, signal, "get_block_headers_range", {
+      start_height: start, end_height: end, fill_pow_hash: false, get_tx_hashes: true,
+    }, 6_000);
+    const result = response.data?.result;
+    if (result?.status !== "OK" || result.untrusted !== false || response.data.untrusted) {
+      throw new LedgerError("Unverified Judecoin history headers. Retry this page.");
+    }
+    return { node, data: verifiedLedgerHeaders(result.headers, start, end) };
+  };
+  const result = anchorHash
+    ? await cachedRpcResult(["ledger:headers", node, anchorHash, start, end].join(":"), read)
+    : await read();
+  return result.data;
 }
 
 async function ledgerContext(url: URL, kind: LedgerKind) {
@@ -120,22 +134,23 @@ async function ledgerContext(url: URL, kind: LedgerKind) {
     throw new LedgerError("This history cursor uses a different page size. Return to the latest records.", 400);
   }
   const needsTransactionCount = kind === "transactions" && existing?.totalRecords == null;
-  const response = await (needsTransactionCount ? rpcFetch<RpcInfo>("/get_info") : cachedRpcFetch<RpcInfo>("/get_info"));
-  const info = response.data;
-  if (info?.status !== "OK" || !ledgerInteger(info.height) || info.height < 1
-    || info.mainnet === false || (info.nettype != null && info.nettype !== "mainnet")) {
-    throw new LedgerError("A synchronized Judecoin mainnet node is unavailable.");
-  }
-  const height = info.height - 1;
-  const anchorHeight = existing?.anchorHeight ?? height;
-  if (height < anchorHeight) throw new LedgerError("The node has not reached this history snapshot. Retry this page.");
-  // Do not reuse a cached canonicality check: a reorganized anchor must be
-  // rejected even when its formerly valid range still exists in the RPC cache.
-  const anchorResponse = await jsonRpc("get_block_headers_range", {
-    start_height: anchorHeight, end_height: anchorHeight, fill_pow_hash: false, get_tx_hashes: true,
+  const { node, data: { info, height, anchorHeight, anchor, anchorHash } } = await hedgedRpcSource(async (node, signal) => {
+    const { data: info } = await rpcFetchNode<RpcInfo>(node, "/get_info", { signal }, 4_500);
+    if (!trustedMainnetInfo(info) || !ledgerInteger(info.height)) {
+      throw new LedgerError(needsTransactionCount ? "The transaction total is being verified. Retry this page."
+        : "A synchronized Judecoin mainnet node is unavailable.");
+    }
+    const height = info.height - 1;
+    const anchorHeight = existing?.anchorHeight ?? height;
+    if (height < anchorHeight) throw new LedgerError("The node has not reached this history snapshot. Retry this page.");
+    const [anchor] = await ledgerHeaderRange(node, anchorHeight, anchorHeight, undefined, signal);
+    const anchorHash = anchor.hash.toLowerCase();
+    if (height === anchorHeight && info.top_block_hash.toLowerCase() !== anchorHash) {
+      throw new LedgerError(needsTransactionCount ? "The transaction total is being verified. Retry this page."
+        : "The chain changed while verifying history. Retry this page.");
+    }
+    return { node, data: { info, height, anchorHeight, anchor, anchorHash } };
   });
-  const anchor = verifiedLedgerHeaders(anchorResponse.data?.result?.headers, anchorHeight, anchorHeight)[0];
-  const anchorHash = anchor.hash.toLowerCase();
   if (existing && existing.anchorHash !== anchorHash) {
     throw new LedgerError("The chain changed since this history snapshot. Return to the latest records.", 409);
   }
@@ -146,16 +161,11 @@ async function ledgerContext(url: URL, kind: LedgerKind) {
     && typeof info.top_block_hash === "string" && info.top_block_hash.toLowerCase() === anchorHash
     && ledgerInteger(info.tx_count, Number.MAX_SAFE_INTEGER)) {
     try {
-      // get_info reads the tip before its transaction count. Two uncached
-      // reads from one node must agree around anchor verification, otherwise
-      // a concurrent block could attach a newer total to an older snapshot.
-      const repeated = await rpcFetchNode<RpcInfo>(response.node, "/get_info", undefined, 2_500);
-      if (repeated.data.status === "OK" && repeated.data.height === info.height
-        && repeated.data.top_block_hash?.toLowerCase() === anchorHash
-        && repeated.data.tx_count === info.tx_count && repeated.data.mainnet !== false
-        && (repeated.data.nettype == null || repeated.data.nettype === "mainnet")
+      const repeated = await rpcFetchNode<RpcInfo>(node, "/get_info", undefined, 2_500);
+      if (trustedMainnetInfo(repeated.data) && repeated.data.height === info.height
+        && repeated.data.top_block_hash.toLowerCase() === anchorHash && repeated.data.tx_count === info.tx_count
         && info.tx_count >= anchor.num_txes) totalRecords = info.tx_count;
-    } catch { /* A fresh request retries count verification before publishing a counted page. */ }
+    } catch (verificationError) { void verificationError; }
   }
   if (totalRecords != null && position != null && position > totalRecords) {
     throw new LedgerError("The history cursor exceeds the verified transaction total. Return to the latest records.", 400);
@@ -168,7 +178,7 @@ async function ledgerContext(url: URL, kind: LedgerKind) {
   }
   return {
     pageSize, height, anchorHeight, anchorHash, totalRecords, position,
-    node: new URL(response.node).hostname,
+    node: new URL(node).hostname, rpcNode: node,
     cursor: existing ?? { version: 1 as const, kind, anchorHeight, anchorHash, nextHeight: anchorHeight, offset: 0 },
   };
 }
@@ -176,15 +186,12 @@ async function ledgerContext(url: URL, kind: LedgerKind) {
 async function ledgerTransactionRecords(hashes: string[]) {
   const unique = [...new Set(hashes)];
   const records: RpcTransaction[] = [];
-  // Batches are bounded independently of page size and never consume a full
-  // decoded block RPC per row. Missing details fail the page before any cursor
-  // is exposed, so retrying cannot skip the omitted transaction.
   for (let index = 0; index < unique.length; index += LEDGER_TX_BATCH) {
     const batch = unique.slice(index, index + LEDGER_TX_BATCH);
     const response = await cachedRpcFetch<RpcTransactions>("/get_transactions", {
       method: "POST", body: JSON.stringify({ txs_hashes: batch, decode_as_json: true, tx_extra: true }),
     });
-    if (!Array.isArray(response.data?.txs)) throw new LedgerError("Transaction details are unavailable. Retry this page.");
+    if (response.data?.untrusted || !Array.isArray(response.data?.txs)) throw new LedgerError("Transaction details are unavailable. Retry this page.");
     records.push(...response.data.txs);
   }
   return records;
@@ -221,7 +228,7 @@ export async function transactionsPageResponse(url: URL): Promise<Response> {
     while (selected.length < takeLimit && !finished && scannedBlocks < LEDGER_SCAN_LIMIT) {
       const end = nextHeight;
       const start = Math.max(0, end - Math.min(LEDGER_SCAN_CHUNK, LEDGER_SCAN_LIMIT - scannedBlocks) + 1);
-      const headers = await ledgerHeaderRange(start, end);
+      const headers = await ledgerHeaderRange(context.rpcNode, start, end, anchorHash);
       if (end === anchorHeight && headers[0].hash.toLowerCase() !== anchorHash) {
         throw new LedgerError("The chain changed while reading history. Return to the latest records.", 409);
       }
@@ -229,7 +236,16 @@ export async function transactionsPageResponse(url: URL): Promise<Response> {
         && headers.reduce((sum, header) => sum + header.num_txes, 0) - offset > totalRecords - position) {
         throw new LedgerError("The transaction count is smaller than the verified block records. Retry this page.");
       }
+      const segment: RpcHeader[] = [];
+      let remaining = takeLimit - selected.length + offset;
+      let lookups = 0;
       for (const header of headers) {
+        if (header.num_txes && header.tx_hashes === undefined && ++lookups > CHAIN_HASH_LOOKUP_LIMIT) break;
+        segment.push(header);
+        remaining -= header.num_txes;
+        if (remaining <= 0) break;
+      }
+      for (const header of await resolveHeaderHashes(segment)) {
         scannedBlocks += 1;
         const hashes = ledgerTransactionHashes(header);
         if (offset > hashes.length) throw new LedgerError("History cursor no longer matches this block. Return to the latest records.", 409);
@@ -245,6 +261,7 @@ export async function transactionsPageResponse(url: URL): Promise<Response> {
         if (nextHeight < 0) { finished = true; break; }
         if (selected.length === takeLimit) break;
       }
+      if (segment.length < headers.length) break;
     }
     const nextPosition = position == null ? null : position + selected.length;
     if (nextPosition != null && !Number.isSafeInteger(nextPosition)) throw new LedgerError("The transaction history position is invalid. Retry this page.");
@@ -291,7 +308,7 @@ export async function blocksPageResponse(url: URL): Promise<Response> {
     const { pageSize, anchorHeight, anchorHash } = context;
     const end = context.cursor.nextHeight;
     const start = Math.max(0, end - pageSize + 1);
-    const headers = await ledgerHeaderRange(start, end);
+    const headers = await ledgerHeaderRange(context.rpcNode, start, end, anchorHash);
     if (end === anchorHeight && headers[0].hash.toLowerCase() !== anchorHash) {
       throw new LedgerError("The chain changed while reading history. Return to the latest records.", 409);
     }
@@ -305,9 +322,9 @@ export async function blocksPageResponse(url: URL): Promise<Response> {
     }));
     if (!overview) {
       try {
-        const regular = headers.flatMap((header) => ledgerTransactionHashes(header).map((hash) => ({ hash, block: header.height })));
-        // An exceptionally busy range still displays verified headers promptly;
-        // it does not trigger unbounded detail RPC work in a listing request.
+        const complete = await resolveHeaderHashes(headers);
+        const regular = complete.flatMap((header) => header.num_txes > 0 && header.tx_hashes === undefined
+          ? [] : ledgerTransactionHashes(header).map((hash) => ({ hash, block: header.height })));
         if (regular.length > 2_000) throw new Error("Block details exceed the listing batch limit");
         const minerHashes = headers.map((header) => header.miner_tx_hash).filter((hash): hash is string => Boolean(hash && LEDGER_HASH.test(hash))).map((hash) => hash.toLowerCase());
         const records = await ledgerTransactionRecords([...regular.map((record) => record.hash), ...minerHashes]);
@@ -321,7 +338,8 @@ export async function blocksPageResponse(url: URL): Promise<Response> {
           recordByHash.set(hash, record);
         }
         rows = rows.map((row, index) => {
-          const header = headers[index];
+          const header = complete[index];
+          if (header.num_txes > 0 && header.tx_hashes === undefined) return row;
           const transactions = ledgerTransactionHashes(header).map((hash) => details.get(hash)!);
           const fee = transactions.reduce((sum, record) => sum + record.fee, 0);
           if (fee > header.reward) throw new Error("Block fees exceed its total reward");

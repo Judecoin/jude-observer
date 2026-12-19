@@ -37,14 +37,14 @@ export function TxTypeBadge({ type, compact = false, iconOnly = false }: { type:
   return <span className={`tx-type-badge${compact ? " compact" : ""}${iconOnly ? " icon-only" : ""}${meta.icon ? "" : " unclassified"}`} title={label} aria-label={label}>{meta.icon ? <TxTypeIcon type={type} size={compact ? 22 : 28} /> : <span aria-hidden="true">?</span>}{!iconOnly && <b>{label}</b>}</span>;
 }
 
-export function IdentifierCell({ value, label, className = "" }: { value: string; label: string; className?: string }) {
+export function IdentifierCell({ value, label, className = "", full = false, shortKey = false }: { value: string; label: string; className?: string; full?: boolean; shortKey?: boolean }) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "unavailable">("idle");
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => { if (resetTimer.current) clearTimeout(resetTimer.current); }, []);
 
   return <span className={`identifier-cell ${className}`} title={value}>
-    <span className="identifier-text">{hashPreview(value)}</span>
+    <span className="identifier-text">{full ? value : shortKey && value.length > 17 ? <>{value.slice(0, 6)}<span className="node-key-middle">{value.slice(6, 9)}</span>…{value.slice(-6)}</> : hashPreview(value)}</span>
     <button type="button" className={`copy-identifier ${copyState}`} aria-label={copyState === "copied" ? `${label} copied` : `Copy ${label}`} title={copyState === "copied" ? "Copied" : copyState === "unavailable" ? `Clipboard unavailable. Open details to view the full ${label}.` : `Copy full ${label}`} onKeyDown={(event) => event.stopPropagation()} onClick={async (event) => {
       event.stopPropagation();
       if (resetTimer.current) clearTimeout(resetTimer.current);
@@ -61,7 +61,10 @@ export function IdentifierCell({ value, label, className = "" }: { value: string
   </span>;
 }
 
-export function DetailValue({ value }: { value: ReactNode }) {
+export function DetailValue({ value, label = "public identifier" }: { value: ReactNode; label?: string }) {
+  if (typeof value === "string" && /^[a-fA-F0-9]{64}$/.test(value)) {
+    return <IdentifierCell className="detail-identifier" value={value} label={label} full />;
+  }
   return typeof value === "string" || typeof value === "number" ? <code>{value}</code> : <>{value}</>;
 }
 

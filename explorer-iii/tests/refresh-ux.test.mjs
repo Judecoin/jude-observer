@@ -94,10 +94,10 @@ const hash = "a".repeat(64);
 test("loaded block and transaction tables keep records visible without repeated fetching messages", () => {
   const block = { height: 882000, age: "1 min", hash, txs: 0, size: "1 KiB", difficulty: "1000", fee: 0, reward: 896, inputs: 0, outputs: 2 };
   const transaction = { block: 882000, age: "1 min", hash, size: "1 KiB", confirmations: 1, txType: "transfer", fee: 0, inputs: 1, outputs: 2 };
-  const blocks = renderToStaticMarkup(React.createElement(BlockRecords, { blocks: [block], openBlock() {}, loadingMessage: "Fetching block records…" }));
-  const transactions = renderToStaticMarkup(React.createElement(TransactionRecords, { transactions: [transaction], openTransaction() {}, loadingMessage: "Fetching transaction records…" }));
+  const blocks = renderToStaticMarkup(React.createElement(BlockRecords, { blocks: [block], openBlock() {} }));
+  const transactions = renderToStaticMarkup(React.createElement(TransactionRecords, { transactions: [transaction], openTransaction() {} }));
   for (const html of [blocks, transactions]) {
-    assert.match(html, /Showing the last verified records/);
+    assert.doesNotMatch(html, /Showing the last verified records|Updates continue in the background/);
     assert.match(html, /882,000/);
     assert.doesNotMatch(html, /Fetching|class="nodes-loading/);
   }
@@ -105,13 +105,13 @@ test("loaded block and transaction tables keep records visible without repeated 
   assert.match(empty, /Mainnet unavailable/);
 });
 
-test("partial block details have a stable background-update note while verified headers stay usable", () => {
+test("partial block details update quietly while real failures and usable headers remain visible", () => {
   const ledger = { data: { height: 882000, anchorHeight: 882000, rows: [{ height: 882000, hash, timestamp: 1800000000, size: 1024, difficulty: 1000, txs: 0, fee: null, reward: null, inputs: null, outputs: null }], pendingDetails: true },
     loading: false, refreshing: true, error: "Node temporarily unavailable", page: 0, totalPages: 100,
     pageSize: 10, cursor: null, canPrevious: false, next() {}, previous() {}, latest() {}, changePageSize() {} };
   const html = renderToStaticMarkup(React.createElement(LedgerPage, { ledger, blocksOnly: true, liveHeight: 882000, displayNow: 1800000020000,
     query: "", setQuery() {}, search() {}, searchLoading: false, message: "", searchRef: { current: null }, openBlock() {}, openTransaction() {} }));
-  assert.match(html, /Verified block headers are shown\. Additional details update in the background/);
+  assert.doesNotMatch(html, /Verified block headers are shown|Additional details update in the background/);
   assert.match(html, /Showing the last verified records/);
   assert.match(html, /Node temporarily unavailable/);
   assert.match(html, /Open block 882000/);

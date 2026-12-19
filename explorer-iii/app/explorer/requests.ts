@@ -6,6 +6,14 @@ const snapshotCache = new Map<string, { data: ChainSnapshot; expiresAt: number }
 
 const snapshotRequests = new Map<string, Promise<ChainSnapshot>>();
 
+let snapshotGeneration = 0;
+
+export function clearChainRequests() {
+  snapshotGeneration++;
+  snapshotRequests.clear();
+  snapshotCache.clear();
+}
+
 let networkPreviewRequest: Promise<NetworkPreview> | null = null;
 
 let transactionPoolRequest: Promise<TransactionPoolSnapshot> | null = null;
@@ -19,7 +27,6 @@ export async function fetchExplorerJson<T>(endpoint: string, errorMessage: strin
   try {
     const response = await fetch(endpoint, { cache: "no-store", signal: controller.signal });
     if (!response.ok) throw new Error(errorMessage);
-    // Keep the deadline active until the body is read, not just its headers.
     return await response.json() as T;
   } finally {
     window.clearTimeout(timer);
@@ -38,7 +45,9 @@ export async function fetchSnapshot(params: URLSearchParams) {
   if (cached) snapshotCache.delete(key);
   const pending = snapshotRequests.get(key);
   if (pending) return pending;
+  const generation = snapshotGeneration;
   const request = fetchExplorerJson<ChainSnapshot>(`/api/chain?${key}`, "Network data unavailable", params.get("overview") === "1" ? LIVE_REQUEST_TIMEOUT_MS : CHAIN_REQUEST_TIMEOUT_MS).then((data) => {
+    if (generation !== snapshotGeneration) throw new Error("Chain changed during refresh");
     if (!isValidChainSnapshot(data)) throw new Error("Invalid network snapshot");
     while (snapshotCache.size >= SNAPSHOT_CACHE_MAX_ENTRIES) {
       const oldestKey = snapshotCache.keys().next().value;
@@ -47,7 +56,9 @@ export async function fetchSnapshot(params: URLSearchParams) {
     }
     snapshotCache.set(key, { data, expiresAt: Date.now() + SNAPSHOT_CACHE_TTL_MS });
     return data;
-  }).finally(() => snapshotRequests.delete(key));
+  }).finally(() => {
+    if (generation === snapshotGeneration) snapshotRequests.delete(key);
+  });
   snapshotRequests.set(key, request);
   return request;
 }

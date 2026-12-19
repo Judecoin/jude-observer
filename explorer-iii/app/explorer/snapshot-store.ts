@@ -32,6 +32,18 @@ export let lastVerifiedServiceNodesSnapshot: ServiceNodesLiveSnapshot | null = n
 
 export let lastVerifiedQuorumSnapshot: QuorumSnapshot | null = null;
 
+export function clearBranchSnapshots() {
+  lastVerifiedChainSnapshot = null;
+  lastVerifiedNetworkPreview = null;
+  lastVerifiedServiceNodesSnapshot = null;
+  lastVerifiedQuorumSnapshot = null;
+  if (typeof window === "undefined") return;
+  for (const key of [CLIENT_CHAIN_SNAPSHOT_KEY, CLIENT_NETWORK_SNAPSHOT_KEY, CLIENT_SERVICE_NODES_SNAPSHOT_KEY,
+    CLIENT_QUORUM_SNAPSHOT_KEY, "judecoin:verified-deregistration:v1"]) {
+    try { window.localStorage.removeItem(key); } catch { continue; }
+  }
+}
+
 export function readClientSnapshot<T>(key: string, validate: (value: unknown) => value is T): T | null {
   if (typeof window === "undefined") return null;
   try {
@@ -58,9 +70,7 @@ function writeClientSnapshot(key: string, value: unknown) {
   try {
     const serialized = JSON.stringify(value);
     if (serialized.length <= CLIENT_SNAPSHOT_MAX_CHARS) window.localStorage.setItem(key, serialized);
-  } catch {
-    // Browser storage is optional.
-  }
+  } catch { return; }
 }
 
 export function rememberChainSnapshot(snapshot: ChainSnapshot) {

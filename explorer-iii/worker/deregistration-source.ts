@@ -4,6 +4,7 @@ import serviceNodeStakeIndex from "../data/service-node-stake-index.json";
 import type { RpcInfo, RpcEnvelope, RpcMethods, RpcTransactions } from "./rpc-types";
 import { rpcNodePreference, rpcFetchNode } from "./rpc";
 import { JUDECOIN_RPC_NODES } from "./constants";
+import { boundedCacheOperation } from "./cache-io";
 
 const deregistrationTrackers = new Map<string, ReturnType<typeof createDeregistrationTracker>>();
 
@@ -11,7 +12,7 @@ export function deregistrationTracker(origin: string) {
   const existing = deregistrationTrackers.get(origin);
   if (existing) return existing;
   const cache = (globalThis as unknown as { caches?: { default?: EdgeCache } }).caches?.default;
-  const cacheKey = new Request(`${origin}/_internal/stake-index-v2`);
+  const cacheUrl = `${origin}/_internal/stake-index-v2`;
   const tracker = createDeregistrationTracker(serviceNodeStakeIndex, async () => {
     const nodes = rpcNodePreference.current
       ? [rpcNodePreference.current, ...JUDECOIN_RPC_NODES.filter((node) => node !== rpcNodePreference.current)]
@@ -70,14 +71,14 @@ export function deregistrationTracker(origin: string) {
       },
     };
   }, cache ? {
-    load: async () => {
-      const response = await cache.match(cacheKey);
-      return response ? response.json() : null;
-    },
+    load: () => boundedCacheOperation(async () => {
+      const response = await cache.match(new Request(cacheUrl));
+      return response ? await response.json() : null;
+    }),
     save: async (value) => {
-      await cache.put(cacheKey, new Response(JSON.stringify(value), {
+      await boundedCacheOperation(() => cache.put(new Request(cacheUrl), new Response(JSON.stringify(value), {
         headers: { "content-type": "application/json", "cache-control": "public, max-age=604800" },
-      }));
+      })));
     },
   } : undefined);
   deregistrationTrackers.set(origin, tracker);

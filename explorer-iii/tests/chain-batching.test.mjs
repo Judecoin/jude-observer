@@ -44,7 +44,7 @@ test("a known newer tip rejects outdated info before header scans and detail wor
   const { status, data } = await harness.request(`tip=${TOP + 1}&blockPageSize=100&transactionPageSize=100`);
   assert.equal(status, 503);
   assert.match(data.error, /requested tip/);
-  assert.deepEqual(harness.calls.map((call) => call.method).sort(), ["/api/emission", "/get_info"]);
+  assert.deepEqual(harness.calls.map((call) => call.method).sort(), ["/api/emission", "/get_info", "/get_info", "/get_info"]);
 });
 
 test("sparse and historical transaction windows retain their boundaries and confirmation counts", async () => {
@@ -135,4 +135,87 @@ test("reorg-mismatched fallback blocks and miner generation heights are not acce
     assert.equal(data.pendingDetails, true);
     assert.ok(data.blocks.every((block) => block.outputs === null && block.reward === null));
   }
+});
+
+test("a mismatched top header restarts both info and ranges at the next source", async () => {
+  const harness = await chainRpcHarness({ mutate(call, data) {
+    if (call.method === "/get_info" && new URL(call.url).hostname === "node1.judecoin.pro") {
+      data.top_block_hash = "f".repeat(64);
+    }
+    return data;
+  } });
+  const { status, data } = await harness.request("overview=1");
+  assert.equal(status, 200);
+  assert.equal(data.node, "node2.judecoin.pro");
+  assert.equal(data.network.topHash, hashFor("3", TOP));
+  assert.equal(data.network.topHash, data.blocks[0].hash);
+  assert.deepEqual(harness.calls.map((call) => call.method), [
+    "/get_info", "get_block_headers_range", "/get_info", "get_block_headers_range",
+  ]);
+});
+
+test("untrusted, stale, mismatched or disconnected ranges cannot produce a live chain", async () => {
+  for (const damage of ["untrusted", "stale", "disconnected", "mismatch"]) {
+    const harness = await chainRpcHarness({ mutate(call, data) {
+      if (call.method === "get_block_headers_range") {
+        const last = data.result.headers.at(-1);
+        if (damage === "untrusted") data.result.untrusted = true;
+        if (damage === "stale") last.timestamp = 1_799_999_099;
+        if (damage === "disconnected") last.prev_hash = "e".repeat(64);
+        if (damage === "mismatch") last.hash = "e".repeat(64);
+      }
+      return data;
+    } });
+    const { data, status } = await harness.request();
+    assert.equal(status, 503);
+    assert.equal(data.live, false);
+    assert.ok(!harness.calls.some((call) => call.method === "/get_transactions"));
+  }
+});
+
+test("only an emission index at or up to five blocks behind the verified tip is shown", async () => {
+  for (const offset of [1, 0, -5, -6, -1_000]) {
+    const harness = await chainRpcHarness({ mutate(call, data) {
+      if (call.method === "/api/emission") data.data.blk_no = TOP + offset;
+      return data;
+    } });
+    const { data } = await harness.request();
+    const current = offset <= 0 && offset >= -5;
+    assert.equal(data.network.minedSupply, current ? 50_000 : null);
+    assert.equal(data.network.supplyHeight, current ? TOP + offset : null);
+    assert.equal(data.network.supplySource, current ? "Judecoin emission index API" : null);
+  }
+});
+
+test("Core ranges without transaction hash lists read only selected blocks by hash", async () => {
+  const harness = await chainRpcHarness({ mutate(call, data) {
+    if (call.method === "get_block_headers_range") for (const header of data.result.headers) delete header.tx_hashes;
+    return data;
+  } });
+  const overview = await harness.request("overview=1");
+  assert.equal(overview.status, 200);
+  assert.equal(harness.calls.filter((call) => call.method === "get_block").length, 0);
+  const { data } = await harness.request();
+  assert.equal(data.pendingDetails, undefined);
+  assert.equal(data.transactions.length, 5);
+  assert.equal(data.transactions[0].hash, hashFor("1", TOP));
+  assert.equal(data.blocks[0].fee, 17);
+  const lookups = harness.calls.filter((call) => call.method === "get_block");
+  assert.equal(lookups.length, 5);
+  assert.ok(lookups.every((call) => call.params.hash && call.params.height === undefined));
+  assert.equal(harness.peakBlocks(), 4);
+});
+
+test("unresolved hash lookups preserve verified headers and never invent a zero fee", async () => {
+  const harness = await chainRpcHarness({ mutate(call, data) {
+    if (call.method === "get_block_headers_range") for (const header of data.result.headers) delete header.tx_hashes;
+    if (call.method === "get_block" && call.params.hash === hashFor("3", TOP)) data.result.block_header.hash = "a".repeat(64);
+    return data;
+  } });
+  const { data } = await harness.request("blockPageSize=100&transactionPageSize=100");
+  assert.equal(data.pendingDetails, true);
+  assert.equal(data.blocks[0].fee, null);
+  assert.equal(data.blocks[0].reward, null);
+  assert.equal(data.transactions.length, 0);
+  assert.equal(harness.calls.filter((call) => call.method === "get_block").length, 12);
 });

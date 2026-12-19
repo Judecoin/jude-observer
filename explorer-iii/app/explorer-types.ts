@@ -18,7 +18,7 @@ export type Transaction = {
   age: string;
   block: number;
   size: string;
-  confirmations: number;
+  confirmations: number | null;
   fee?: number;
   reward?: number;
   inputs?: number;
@@ -87,6 +87,7 @@ export type ForkSnapshot = {
 };
 
 export type ServiceNodesSnapshot = {
+  topHash?: string;
   upgradeReadiness?: UpgradeReadiness;
   forkArchive?: ForkArchiveSnapshot;
   total: number;
@@ -116,6 +117,7 @@ export type ServiceNodesSnapshot = {
     requirement: number;
     registeredAt: number;
     lastRewardAt: number;
+    rewardIndex?: number;
     lastUptimeProof: number;
     version: string;
     unlocking: boolean;
@@ -142,10 +144,11 @@ export type ChainSnapshot = {
   fetchedAt: string;
   network: {
     height: number;
+    topHash?: string;
     difficulty: number;
     targetSeconds: number;
     targetVerified?: boolean;
-    hashrate: number;
+    hashrate: number | null;
     hardFork: number;
     protocol: string;
     fork?: ForkSnapshot;
@@ -241,6 +244,7 @@ export type ServiceNodesLiveSnapshot = {
 export type Detail = {
   title: string;
   kind?: "transaction" | "block" | "service-node";
+  confirmation?: { blockHeight: number | null; observed: number; inPool?: boolean; orphan?: boolean; hash?: string; tipHeight?: number; tipHash?: string; blockHash?: string; unavailable?: boolean };
   rows: Array<{ label: string; value: ReactNode }>;
   sections?: Array<{ kicker: string; title: string; rows: Array<{ label: string; value: ReactNode }> }>;
   inputs?: Array<{ index: number; type: string; keyImage: string; amount: number; ringSize: number; keyOffsets?: number[]; ringMembers?: Array<{ index: number; outputKey: string; transactionHash: string; blockHeight: number; unlocked: boolean }> }>;

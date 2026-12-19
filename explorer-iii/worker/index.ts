@@ -1,5 +1,7 @@
 import type { Env, ExecutionContext } from "./runtime-types";
 import { deregisteredNodesResponse, serviceNodeResponse } from "./routes/service-node";
+import { networkStatsResponse } from "./network-stats";
+import { serviceNodeAddressIndexResponse } from "./service-nodes";
 import { blockResponse } from "./routes/block";
 import { transactionResponse } from "./routes/transaction";
 import {
@@ -12,7 +14,7 @@ import { cachedChainResponse } from "./chain-cache";
 import { blocksPageResponse, transactionsPageResponse } from "./ledger";
 import { DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES, handleImageOptimization } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
-import { completeExplorerBootstrap, explorerBootstrap, rememberBootstrapResponse } from "./bootstrap";
+import { completeExplorerBootstrap, explorerBootstrap, rememberBootstrapResponse, warmExplorerSnapshots } from "./bootstrap";
 import { cachedExplorerPage } from "./page-cache";
 import { runWithExplorerBootstrap } from "./bootstrap-context";
 import { attachForkArchive, forkArchiveResponse } from "./fork-archive";
@@ -23,6 +25,9 @@ export { ExplorerSnapshotStore } from "./bootstrap-store";
 const explorerPages = new Set(["/", "/service-nodes", "/statistics", "/blocks", "/transactions"]);
 
 const worker = {
+  async scheduled(_event: unknown, env: Env, ctx: ExecutionContext): Promise<void> {
+    await warmExplorerSnapshots(new URL(env.EXPLORER_ORIGIN ?? "https://judeblock.io"), ctx, env);
+  },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const capture = async (kind: "blocks" | "transactions" | "network" | "transactionPool" | "serviceNodes" | "quorums" | "chain", pending: Promise<Response>) => {
@@ -57,6 +62,15 @@ const worker = {
 
     if (url.pathname === "/api/quorums" && request.method === "GET") {
       return capture("quorums", cachedQuorumLiveResponse(url, ctx));
+    }
+
+    if (url.pathname === "/api/network-stats" && request.method === "GET") {
+      return networkStatsResponse(request, ctx);
+    }
+
+    if (url.pathname === "/api/stake-address-index" && request.method === "GET") {
+      if (url.search) return new Response(null, { status: 400 });
+      return serviceNodeAddressIndexResponse();
     }
 
     if (url.pathname === "/api/network" && request.method === "GET") {

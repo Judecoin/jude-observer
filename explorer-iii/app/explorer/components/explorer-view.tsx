@@ -1,6 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from "react";
-import Link from "next/link";
-import { NavigationLabel } from "./navigation-label";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { useExplorer } from "../use-explorer";
 import {
   compact,
@@ -12,32 +10,51 @@ import {
   inOut,
   jude,
   serviceNodeUnlockEstimate,
+  utcTimestamp,
   isBlockHeightLabel,
 } from "../formatters";
-import { TX_TYPE_LEGEND, JUDE_RELEASE_VERSION, EXPLORER_RELEASE_VERSION } from "../constants";
+import { TX_TYPE_LEGEND, JUDE_RELEASE_VERSION, JUDE_CORE_VERSION, EXPLORER_RELEASE_VERSION } from "../constants";
 import { TxTypeBadge, PaginationControls, AwaitingContributionsPanel, DetailValue, IdentifierCell } from "./shared";
+import { downloadNodeCsv, nodeFilters, NODE_SEARCH_LIMIT, proofAlert } from "../node-tools";
+import { NodeRewardEstimate } from "./node-reward-estimate";
 import { UiIcon } from "./ui-icons";
-import { NetworkOverview } from "./network-visuals";
+import { MetricInfoButton, NetworkHealth, pendingUnlockValue } from "./network-health";
+import { NetworkOverview, consensusLabel } from "./network-visuals";
 import { StatNetworkVisual } from "./stat-network-visual";
 import { ForkMonitor } from "./fork-monitor";
 import { LedgerPage } from "./ledger-page";
 import { BlockRecords, LedgerPagination, TransactionRecords } from "./ledger-tables";
 
-export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, serviceNodesOnly, statisticsOnly, blocksOnly, transactionsOnly, ledger, homepageBlockLedger, homepageTransactionLedger, homepageBlocks, homepageTransactions, homepageServiceNodePage, homepageServiceNodePageSize, homepageServiceNodeLastPage, setHomepageServiceNodePage, setHomepageServiceNodePageSize, search, query, setQuery, searchLoading, message, connection, liveNetwork, serviceNodes, transactionPool, openTransaction, blockPage, prefetchSnapshot, openBlock, snapshot, activeEnd, awaitingEnd, offlineEnd, statusTotal, activeServiceNodes, unlockingServiceNodes, awaitingServiceNodes, decommissionedServiceNodes, lockedDeregisteredServiceNodeTotal, currentServiceNodeTotal, stakingRatio, stakingRatioWidth, minedSupply, setLifecycleView, lifecycleView, setDeregisteredNodePage, deregisteredTotal, deregisteredIndexedThrough, deregisteredNodes, deregisteredNodePage, deregisteredNodeLastPage, deregisteredNodePageSize, setDeregisteredNodePageSize, serviceNodeHeight, openServiceNode, paginatedDeregisteredNodes, serviceNodeQuery, setServiceNodeQuery, setServiceNodePage, filteredServiceNodes, awaitingServiceNodeRows, paginatedServiceNodes, serviceNodePage, serviceNodeLastPage, serviceNodePageSize, setServiceNodePageSize, latestQuorum, quorumPage, quorums, quorumPageSize, quorumLoading, changeQuorumPage, changeQuorumPageSize, homepageServiceNodes, detailPending, closeDetail, detail, detailBackdropRef, detailRenderKey, displayNow }: ReturnType<typeof useExplorer>) {
+export function ExplorerView({ unlockingNodePage, setUnlockingNodePage, unlockingNodePageSize, setUnlockingNodePageSize, unlockingNodeLastPage, paginatedUnlockingNodes, serviceNodeStatus, serviceNodeObservedAt, serviceNodesOnly, statisticsOnly, blocksOnly, transactionsOnly, ledger, homepageBlockLedger, homepageTransactionLedger, homepageBlocks, homepageTransactions, homepageServiceNodePage, homepageServiceNodePageSize, homepageServiceNodeLastPage, setHomepageServiceNodePage, setHomepageServiceNodePageSize, search, query, setQuery, searchLoading, message, connection, liveNetwork, serviceNodes, transactionPool, openTransaction, blockPage, prefetchSnapshot, openBlock, snapshot, activeEnd, awaitingEnd, offlineEnd, statusTotal, activeServiceNodes, unlockingServiceNodes, awaitingServiceNodes, decommissionedServiceNodes, lockedDeregisteredServiceNodeTotal, currentServiceNodeTotal, stakingRatio, stakingRatioWidth, minedSupply, setLifecycleView, lifecycleView, setDeregisteredNodePage, deregisteredTotal, deregisteredNodes, deregisteredNodePage, deregisteredNodeLastPage, deregisteredNodePageSize, setDeregisteredNodePageSize, serviceNodeHeight, openServiceNode, paginatedDeregisteredNodes, nodeTools, serviceNodeQuery, setServiceNodeQuery, setServiceNodePage, filteredServiceNodes, awaitingServiceNodeRows, paginatedServiceNodes, serviceNodePage, serviceNodeLastPage, serviceNodePageSize, setServiceNodePageSize, latestQuorum, quorumPage, quorums, quorumPageSize, quorumLoading, changeQuorumPage, changeQuorumPageSize, homepageServiceNodes, detailPending, closeDetail, detail, detailBackdropRef, detailRenderKey, displayNow }: ReturnType<typeof useExplorer>) {
   const homeOnly = !serviceNodesOnly && !statisticsOnly && !blocksOnly && !transactionsOnly;
+  const pendingStake = pendingUnlockValue(serviceNodes);
   const ProductTitle = homeOnly ? "h1" : "span";
   const hasOutputUnlock = Boolean(detail?.outputs?.some((output) => Number.isFinite(output.unlockHeight) && output.unlockHeight > 0));
   const particles = Array.from({ length: 24 }, (_, index) => index);
+  const [showNodeHelp, setShowNodeHelp] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const batchSearchRef = useRef<HTMLTextAreaElement>(null);
   const globalSearchRef = useRef<HTMLInputElement>(null);
   const searchFocusRequested = useRef(false);
 
+  function updateNodeSearch(value: string) {
+    setServiceNodeQuery(value);
+    setServiceNodePage(0);
+  }
+
+  function switchNodeEditor(expand: boolean) {
+    setBatchOpen(expand);
+    window.requestAnimationFrame(() => (batchSearchRef.current ?? globalSearchRef.current)?.focus());
+  }
+
   useEffect(() => {
     const focusSearch = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && globalSearchRef.current) {
+      const field = batchSearchRef.current ?? globalSearchRef.current;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && field) {
         event.preventDefault();
         searchFocusRequested.current = Boolean(detail);
         closeDetail();
-        if (!detail) globalSearchRef.current.focus();
+        if (!detail) field.focus();
       }
     };
     window.addEventListener("keydown", focusSearch);
@@ -47,7 +64,7 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
   useEffect(() => {
     if (!detail && searchFocusRequested.current) {
       searchFocusRequested.current = false;
-      globalSearchRef.current?.focus();
+      (batchSearchRef.current ?? globalSearchRef.current)?.focus();
     }
   }, [detail]);
 
@@ -60,16 +77,16 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
       </div>
 
       <nav className="nav shell" aria-label="Primary navigation">
-        <Link prefetch={true} className="brand" href="/" aria-label="Judecoin Explorer home" onClick={closeDetail}>
+        <a className="brand" href="/" aria-label="Judecoin Explorer home" onClick={closeDetail}>
           <span className="brand-mark"><img src="/judecoin-logo-minimal-ring-transparent.png" alt="" /></span>
           <ProductTitle className="nav-product-title" aria-label="Judecoin Blockchain Explorer"><b>{"Judecoin"}</b>{" "}<span>{"Blockchain Explorer"}</span></ProductTitle>
-        </Link>
+        </a>
         <div className="nav-links">
-          <Link prefetch={true} className={homeOnly ? "active" : undefined} href="/" aria-label="Home" aria-current={homeOnly ? "page" : undefined} onClick={closeDetail}><NavigationLabel>{"Home"}</NavigationLabel></Link>
-          <Link prefetch={true} className={serviceNodesOnly ? "active" : undefined} href="/service-nodes" aria-label="Service Nodes" aria-current={serviceNodesOnly ? "page" : undefined} onClick={closeDetail}><NavigationLabel>{"Service Nodes"}</NavigationLabel></Link>
-          <Link prefetch={true} className={statisticsOnly ? "active" : undefined} href="/statistics" aria-label="Statistics" aria-current={statisticsOnly ? "page" : undefined} onClick={closeDetail}><NavigationLabel>{"Statistics"}</NavigationLabel></Link>
-          <Link prefetch={true} className={blocksOnly ? "active" : undefined} href="/blocks" aria-label="Blocks" aria-current={blocksOnly ? "page" : undefined} onClick={closeDetail}><NavigationLabel>{"Blocks"}</NavigationLabel></Link>
-          <Link prefetch={true} className={transactionsOnly ? "active" : undefined} href="/transactions" aria-label="Transactions" aria-current={transactionsOnly ? "page" : undefined} onClick={closeDetail}><NavigationLabel>{"Transactions"}</NavigationLabel></Link>
+          <a className={homeOnly ? "active" : undefined} href="/" aria-label="Home" aria-current={homeOnly ? "page" : undefined} onClick={closeDetail}><span>{"Home"}</span></a>
+          <a className={serviceNodesOnly ? "active" : undefined} href="/service-nodes" aria-label="Service Nodes" aria-current={serviceNodesOnly ? "page" : undefined} onClick={closeDetail}><span>{"Service Nodes"}</span></a>
+          <a className={statisticsOnly ? "active" : undefined} href="/statistics" aria-label="Statistics" aria-current={statisticsOnly ? "page" : undefined} onClick={closeDetail}><span>{"Statistics"}</span></a>
+          <a className={blocksOnly ? "active" : undefined} href="/blocks" aria-label="Blocks" aria-current={blocksOnly ? "page" : undefined} onClick={closeDetail}><span>{"Blocks"}</span></a>
+          <a className={transactionsOnly ? "active" : undefined} href="/transactions" aria-label="Transactions" aria-current={transactionsOnly ? "page" : undefined} onClick={closeDetail}><span>{"Transactions"}</span></a>
         </div>
       </nav>
 
@@ -89,7 +106,8 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
 
       <NetworkOverview network={liveNetwork} serviceNodes={serviceNodes} snapshot={snapshot} latestQuorum={latestQuorum} connection={connection} displayNow={displayNow} blockPage={blockPage} openBlock={openBlock} openServiceNode={openServiceNode} />
 
-      <ForkMonitor summaryOnly network={liveNetwork} serviceNodes={serviceNodes} observedAt={serviceNodeObservedAt} observationHeight={serviceNodeHeight} connection={connection} displayNow={displayNow} openBlock={openBlock} openServiceNode={openServiceNode} />
+      <NetworkHealth network={liveNetwork} serviceNodes={serviceNodeStatus === "live" ? serviceNodes : null} serviceNodeHeight={serviceNodeHeight}
+        connection={connection} displayNow={displayNow} openBlock={openBlock} />
 
       <section className="tx-type-legend shell" aria-label="Transaction type legend">
         <div className="tx-type-legend-title"><span>{"Transaction Type Legend"}</span></div>
@@ -118,22 +136,22 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
 
       <section className={`stream shell ${transactionPool?.available && transactionPool.count ? "" : "first-data-section"}`}>
         <div className="section-heading" id="blocks">
-          <div><h2>{"Latest Blocks"}</h2></div><Link prefetch={true} className="section-link" href="/blocks">{"VIEW ALL BLOCKS →"}</Link>
+          <div><h2>{"Latest Blocks"}</h2></div><a className="section-link" href="/blocks">{"VIEW ALL BLOCKS →"}</a>
         </div>
-        <BlockRecords blocks={homepageBlocks} openBlock={openBlock} loadingMessage={!homepageBlockLedger.data ? homepageBlockLedger.error || "Fetching block records…" : undefined} />
+        <BlockRecords blocks={homepageBlocks} openBlock={openBlock} loadingMessage={!homepageBlockLedger.data ? homepageBlockLedger.error || undefined : undefined} />
         <LedgerPagination ledger={homepageBlockLedger} label="Blocks" latestHref="/#blocks" />
       </section>
 
       <section className="stream shell" id="transactions">
         <div className="section-heading">
-          <div><h2>{"Latest Transactions"}</h2></div><Link prefetch={true} className="section-link" href="/transactions">{"VIEW ALL TRANSACTIONS →"}</Link>
+          <div><h2>{"Latest Transactions"}</h2></div><a className="section-link" href="/transactions">{"VIEW ALL TRANSACTIONS →"}</a>
         </div>
-        <TransactionRecords transactions={homepageTransactions} openTransaction={openTransaction} loadingMessage={!homepageTransactionLedger.data ? homepageTransactionLedger.error || "Fetching transaction records…" : homepageTransactionLedger.data.rows.length === 0 ? homepageTransactionLedger.data.hasMore ? "No transactions in this block range. Continue to older blocks." : "No more confirmed transactions in this history." : undefined} />
+        <TransactionRecords transactions={homepageTransactions} openTransaction={openTransaction} loadingMessage={!homepageTransactionLedger.data ? homepageTransactionLedger.error || undefined : homepageTransactionLedger.data.rows.length === 0 ? homepageTransactionLedger.data.hasMore ? "No transactions in this block range. Continue to older blocks." : "No more confirmed transactions in this history." : undefined} />
         <LedgerPagination ledger={homepageTransactionLedger} label="Transactions" latestHref="/#transactions" />
       </section>
       </>}
 
-      {(blocksOnly || transactionsOnly) && <LedgerPage ledger={ledger} displayNow={displayNow} blocksOnly={blocksOnly} liveHeight={liveNetwork || ledger.data ? Math.max(liveNetwork?.height ?? 0, ledger.data?.height ?? 0) : null} query={query} setQuery={setQuery} search={search} searchLoading={searchLoading} message={message} searchRef={globalSearchRef} openBlock={openBlock} openTransaction={openTransaction} />}
+      {(blocksOnly || transactionsOnly) && <LedgerPage ledger={ledger} displayNow={displayNow} blocksOnly={blocksOnly} liveHeight={connection === "live" && liveNetwork?.synced ? liveNetwork.height : null} liveHash={liveNetwork?.topHash} query={query} setQuery={setQuery} search={search} searchLoading={searchLoading} message={message} searchRef={globalSearchRef} openBlock={openBlock} openTransaction={openTransaction} />}
 
       {statisticsOnly && <section className="statistics-page shell" id="statistics">
         <header className="statistics-hero">
@@ -146,20 +164,20 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
 
         <div className="statistics-primary-grid">
           <article className="stat-command stat-height"><small>{"CHAIN HEIGHT"}</small><strong className="block-height notranslate" translate="no">{liveNetwork ? compact(liveNetwork.height) : "—"}</strong></article>
-          <article className="stat-command"><small>{liveNetwork?.fork?.phase === "activated" ? "CONSENSUS" : "NETWORK HASH RATE"}</small><strong className="notranslate" translate="no">{liveNetwork?.fork?.phase === "activated" ? "Pure PoS" : liveNetwork ? `${(liveNetwork.hashrate / 1e3).toFixed(2)} kH/s` : "—"}</strong></article>
+          <article className="stat-command"><small>{"CONSENSUS"}</small><strong className="notranslate" translate="no">{consensusLabel(liveNetwork)}</strong></article>
           <article className="stat-command"><small>{"NETWORK DIFFICULTY"}</small><strong className="notranslate" translate="no">{liveNetwork ? difficulty(liveNetwork.difficulty) : "—"}</strong></article>
           <article className="stat-command"><small>{"PENDING TRANSACTIONS"}</small><strong className="notranslate" translate="no">{transactionPool?.available ? compact(transactionPool.count) : "—"}</strong></article>
         </div>
 
-        <ForkMonitor embedded network={liveNetwork} serviceNodes={serviceNodes} observedAt={serviceNodeObservedAt} observationHeight={serviceNodeHeight} connection={connection} displayNow={displayNow} openBlock={openBlock} openServiceNode={openServiceNode} />
+
 
         <div className="statistics-dashboard">
           <section className="stats-panel node-health-panel">
             <header><div><h2>{"Service Node Status"}</h2></div></header>
             <div className="node-health-content">
-              <div className="status-pie" style={{ background: serviceNodes ? `conic-gradient(#64ffd0 0 ${activeEnd}%, #b58aff ${activeEnd}% ${awaitingEnd}%, #f1b956 ${awaitingEnd}% ${offlineEnd}%, #ef677b ${offlineEnd}% 100%)` : "rgba(22,58,49,.55)" }}>
+              <div className="status-pie" style={{ background: serviceNodes && deregisteredTotal != null ? `conic-gradient(#64ffd0 0 ${activeEnd}%, #b58aff ${activeEnd}% ${awaitingEnd}%, #f1b956 ${awaitingEnd}% ${offlineEnd}%, #ef677b ${offlineEnd}% 100%)` : "rgba(22,58,49,.55)" }}>
                 <i className="pie-grid" /><i className="pie-sweep" />
-                <div className="pie-core"><strong className="notranslate" translate="no">{serviceNodes ? compact(statusTotal) : "—"}</strong><span>{"TOTAL SHOWN"}</span></div>
+                <div className="pie-core"><strong className="notranslate" translate="no">{serviceNodes && deregisteredTotal != null ? compact(statusTotal) : "—"}</strong><span>{"TOTAL SHOWN"}</span></div>
               </div>
               <div className="status-breakdown">
                 <dl className="status-ledger">
@@ -167,9 +185,9 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
                   <div title="Unlocking nodes remain included in Active until they leave the current Service Node list"><dt><i className="unlock-dot" />{"Unlocking · included in Active"}</dt><dd className="notranslate" translate="no">{serviceNodes ? compact(unlockingServiceNodes) : "—"}</dd></div>
                   <div><dt><i className="awaiting-dot" />{"Awaiting contributions"}</dt><dd className="notranslate" translate="no">{serviceNodes ? compact(awaitingServiceNodes) : "—"}</dd></div>
                   <div><dt><i className="offline-dot" />{"Decommissioned"}</dt><dd className="notranslate" translate="no">{serviceNodes ? compact(decommissionedServiceNodes) : "—"}</dd></div>
-                  <div className="history-entry" title="Deregistered nodes whose stake remains locked on chain"><dt><i className="removed-dot" />{"Deregistered · Stake locked"}</dt><dd className="notranslate" translate="no">{serviceNodes ? compact(lockedDeregisteredServiceNodeTotal) : "—"}</dd></div>
+                  <div className="history-entry" title="Deregistered nodes whose stake remains locked on chain"><dt><i className="removed-dot" />{"Deregistered · Stake locked"}</dt><dd className="notranslate" translate="no">{serviceNodes && deregisteredTotal != null ? compact(lockedDeregisteredServiceNodeTotal) : "—"}</dd></div>
                 </dl>
-                {serviceNodes ? <p className="status-summary" translate="no"><b>{compact(currentServiceNodeTotal)}</b>{" current + "}<b>{compact(lockedDeregisteredServiceNodeTotal)}</b>{" deregistered with stake still locked. "}<b>{compact(unlockingServiceNodes)}</b>{" unlocking nodes remain included in Active."}</p> : <p className="status-summary">Awaiting a verified snapshot</p>}
+                {serviceNodes ? <p className="status-summary" translate="no"><b>{compact(currentServiceNodeTotal)}</b>{" current + "}<b>{deregisteredTotal != null ? compact(lockedDeregisteredServiceNodeTotal) : "—"}</b>{" deregistered with stake still locked. "}<b>{compact(unlockingServiceNodes)}</b>{" unlocking nodes remain included in Active."}</p> : null}
               </div>
             </div>
           </section>
@@ -178,12 +196,12 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
             <header><div><h2>{"Service Node Staking"}</h2></div></header>
             <div className="stake-total"><span>{"TOTAL SERVICE NODE STAKE"}</span><strong className="notranslate" translate="no">{serviceNodes ? jude(serviceNodes.totalContributed) : "—"} <i>JUDE</i></strong></div>
             <div className={`stake-progress${stakingRatio == null ? " unavailable" : ""}`}><i style={{ width: `${stakingRatioWidth}%` }} /></div>
-            <div className="stake-scale"><span>0%</span><b className="notranslate" translate="no">{stakingRatio == null ? "Awaiting a verified ratio" : `${stakingRatio.toFixed(2)}% of total mined supply`}</b><span>100%</span></div>
+            <div className="stake-scale"><span>0%</span><b className="notranslate" translate="no">{stakingRatio == null ? "—" : `${stakingRatio.toFixed(2)}% of total mined supply`}</b><span>100%</span></div>
             <div className="stake-mini-grid">
               <div><small>{"REQUIREMENT"}</small><strong className="notranslate" translate="no">{serviceNodes ? jude(serviceNodes.stakingRequirement) : "—"}</strong><span>{"JUDE / node"}</span></div>
-              <div><small>{"TOTAL MINED SUPPLY"}</small><strong className="notranslate" translate="no">{minedSupply == null ? "—" : atomicJude(minedSupply)}</strong><span>{minedSupply == null ? "Awaiting verified supply" : "JUDE"}</span></div>
+              <div><small>{"TOTAL MINED SUPPLY"}</small><strong className="notranslate" translate="no">{minedSupply == null ? "—" : atomicJude(minedSupply)}</strong><span>{minedSupply == null ? "—" : "JUDE"}</span></div>
               <div><small>{"CURRENT SERVICE NODES"}</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.total) : "—"}</strong></div>
-              <div><small>{"STAKING RATIO"}</small><strong className="notranslate" translate="no">{stakingRatio == null ? "—" : `${stakingRatio.toFixed(2)}%`}</strong><span>{stakingRatio == null ? "Awaiting a verified ratio" : "Current stake / total mined"}</span></div>
+              <div><small>{"STAKING RATIO"}</small><strong className="notranslate" translate="no">{stakingRatio == null ? "—" : `${stakingRatio.toFixed(2)}%`}</strong><span>{stakingRatio == null ? "—" : "Current stake / total mined"}</span></div>
             </div>
           </section>
 
@@ -193,17 +211,17 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
               <i className="pulse-track" />
               {(snapshot?.blocks || []).slice(0, 5).reverse().map((block, index) => <button key={block.height} className="pulse-node" style={{ "--pulse": `${Math.max(18, Math.min(82, 22 + block.txs * 13))}%`, "--left": `${4 + index * 23}%` } as CSSProperties} onClick={() => openBlock(block.height)} aria-label={`Open block ${block.height}`}>
                 <i />
-                <span className="pulse-tooltip"><b>{"BLOCK"} {compact(block.height)}</b><em>{`${block.txs} transactions`}</em><em>{bytes(block.size)}</em><em>{`${age(block.timestamp, displayNow)} ago`}</em><small>{"CLICK TO INSPECT →"}</small></span>
+                <span className="pulse-tooltip"><b>{"BLOCK"} {compact(block.height)}</b><em>{`${block.txs} ${block.txs === 1 ? "transaction" : "transactions"}`}</em><em>{bytes(block.size)}</em><em>{`${age(block.timestamp, displayNow)} ago`}</em><small>{"CLICK TO INSPECT →"}</small></span>
               </button>)}
             </div>
-            <div className="pulse-footer"><span>{"OLDER"}</span><b className="notranslate" translate="no">{`LATEST · ${compact(snapshot?.blocks[0]?.height ?? 0)}`}</b></div>
+            <div className="pulse-footer"><span>{"OLDER"}</span><b className="notranslate" translate="no">{`LATEST · ${snapshot?.blocks[0] ? compact(snapshot.blocks[0].height) : "—"}`}</b></div>
           </section>
 
           <section className="stats-panel protocol-panel">
             <header><div><h2>{"Chain Parameters"}</h2></div></header>
             <dl>
               <div><dt>{"Hard Fork Version"}</dt><dd className="notranslate" translate="no">{liveNetwork ? `v${liveNetwork.hardFork}` : "—"}</dd></div>
-              <div><dt>{"Jude Version"}</dt><dd className="notranslate" translate="no">{JUDE_RELEASE_VERSION}</dd></div>
+              <div><dt>{"Core version"}</dt><dd className="notranslate" translate="no">{JUDE_CORE_VERSION}</dd></div>
               <div><dt>{"Median Block Weight"}</dt><dd className="notranslate" translate="no">{liveNetwork ? bytes(liveNetwork.blockSizeMedian) : "—"}</dd></div>
               <div><dt>{"Block Weight Limit"}</dt><dd className="notranslate" translate="no">{liveNetwork ? bytes(liveNetwork.blockSizeLimit) : "—"}</dd></div>
             </dl>
@@ -213,16 +231,16 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
         <section className="stats-panel lifecycle-panel">
           <header><div><h2>{"Service Node Lifecycle"}</h2></div></header>
           <div className="lifecycle-grid">
-            <article><TxTypeBadge type="unlock" compact iconOnly /><div><small>{"UNLOCKING"}</small><button className="lifecycle-count notranslate" translate="no" onClick={() => setLifecycleView(lifecycleView === "unlocking" ? null : "unlocking")}>{serviceNodes ? compact(serviceNodes.exiting) : "—"}</button><button className="lifecycle-action" onClick={() => setLifecycleView("unlocking")}>View nodes →</button></div></article>
-            <article><TxTypeBadge type="decommission" compact iconOnly /><div><small>{"DECOMMISSIONED"}</small><button className="lifecycle-count notranslate" translate="no" disabled={!decommissionedServiceNodes} onClick={() => setLifecycleView(lifecycleView === "decommissioned" ? null : "decommissioned")}>{serviceNodes ? compact(serviceNodes.decommissioned) : "—"}</button>{decommissionedServiceNodes > 0 ? <button className="lifecycle-action" onClick={() => setLifecycleView("decommissioned")}>View nodes →</button> : null}</div></article>
-            <article><TxTypeBadge type="deregistration" compact iconOnly /><div><small>{"DEREGISTRATION RECORDS"}</small><button className="lifecycle-count notranslate" translate="no" onClick={() => { setLifecycleView(lifecycleView === "deregistered" ? null : "deregistered"); setDeregisteredNodePage(0); }}>{compact(deregisteredTotal ?? 0)}</button><span>{`Indexed through block ${compact(deregisteredIndexedThrough ?? 0)}`}</span><button className="lifecycle-action" onClick={() => { setLifecycleView("deregistered"); setDeregisteredNodePage(0); }}>View records →</button></div></article>
+            <article><TxTypeBadge type="unlock" compact iconOnly /><div><small>{"UNLOCKING"}</small><button className="lifecycle-count notranslate" translate="no" onClick={() => { setLifecycleView(lifecycleView === "unlocking" ? null : "unlocking"); setUnlockingNodePage(0); }}>{serviceNodes ? compact(serviceNodes.exiting) : "—"}</button>{pendingStake !== null && <span className="pending-stake" translate="no">{atomicJude(pendingStake)} JUDE</span>}<button className="lifecycle-action section-link" onClick={() => { setLifecycleView("unlocking"); setUnlockingNodePage(0); }}>VIEW NODES →</button></div></article>
+            <article><TxTypeBadge type="decommission" compact iconOnly /><div><small>{"DECOMMISSIONED"}</small><button className="lifecycle-count notranslate" translate="no" disabled={!decommissionedServiceNodes} onClick={() => setLifecycleView(lifecycleView === "decommissioned" ? null : "decommissioned")}>{serviceNodes ? compact(serviceNodes.decommissioned) : "—"}</button>{decommissionedServiceNodes > 0 ? <button className="lifecycle-action section-link" onClick={() => setLifecycleView("decommissioned")}>VIEW NODES →</button> : null}</div></article>
+            <article><TxTypeBadge type="deregistration" compact iconOnly /><div><small>{"DEREGISTRATION RECORDS"}</small><button className="lifecycle-count notranslate" translate="no" onClick={() => { setLifecycleView(lifecycleView === "deregistered" ? null : "deregistered"); setDeregisteredNodePage(0); }}>{deregisteredTotal == null ? "—" : compact(deregisteredTotal)}</button><button className="lifecycle-action section-link" onClick={() => { setLifecycleView("deregistered"); setDeregisteredNodePage(0); }}>VIEW RECORDS →</button></div></article>
           </div>
           {lifecycleView && <div className="lifecycle-details">
             <header><div><h3>{lifecycleView === "unlocking" ? "Nodes pending unlock" : lifecycleView === "decommissioned" ? "Temporarily decommissioned nodes" : "Deregistration records"}</h3></div><div className="lifecycle-header-actions"><button onClick={() => setLifecycleView(null)} aria-label={"Close lifecycle details"}>×</button></div></header>
             <div className={`table-card ${lifecycleView === "unlocking" ? "unlock-detail-table" : lifecycleView === "decommissioned" ? "decommission-detail-table" : "deregistered-table"}`}>
               {lifecycleView === "unlocking" ? <>
                 <div className="table-head"><span>{"NODE PUBLIC KEY"}</span><span>{"STAKE"}</span><span>{"REGISTERED BLOCK"}</span><span>{"LAST REWARD BLOCK"}</span><span>{"SCHEDULED UNLOCK BLOCK"}</span><span>{"EST. TIME LEFT"}</span></div>
-                {(serviceNodes?.unlockingNodes || []).map((node) => {
+                {paginatedUnlockingNodes.map((node) => {
                   const currentHeight = Math.max(serviceNodeHeight, liveNetwork?.height ?? 0);
                   const remainingBlocks = Math.max(0, node.unlockAt - currentHeight);
                   const estimate = serviceNodeUnlockEstimate(node.unlockAt, liveNetwork, currentHeight);
@@ -234,6 +252,7 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
                 {serviceNodes && serviceNodes.decommissionedNodes.length === 0 && <div className="lifecycle-empty"><b>0</b><span>{"No service nodes are currently decommissioned."}</span></div>}
               </> : <>
                 <div className="table-head"><span>{"NODE PUBLIC KEY"}</span><span>{"STAKE STATUS"}</span><span>{"REGISTERED BLOCK"}</span><span>{"STAKE UNLOCK HEIGHT"}</span><span>{"EST. TIME LEFT"}</span><span>{"EST. UNLOCK (UTC)"}</span></div>
+                {deregisteredTotal === 0 && <div className="lifecycle-empty"><b>0</b><span>No deregistered nodes have stake still locked at the last verified block.</span></div>}
                 {paginatedDeregisteredNodes.map((node) => {
                   const currentHeight = Math.max(serviceNodeHeight, liveNetwork?.height ?? 0);
                   const reached = currentHeight > 0 && currentHeight >= node.unlockedAt;
@@ -243,41 +262,107 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
                 })}
               </>}
             </div>
-            {lifecycleView === "deregistered" && deregisteredNodes.length > 20 && <div className="table-pagination"><PaginationControls page={deregisteredNodePage} lastPage={deregisteredNodeLastPage} pageSize={deregisteredNodePageSize} onPageChange={setDeregisteredNodePage} onPageSizeChange={(size) => { setDeregisteredNodePageSize(size); setDeregisteredNodePage(0); }} /></div>}
+            {lifecycleView === "unlocking" && (serviceNodes?.unlockingNodes.length ?? 0) > 0 && <div className="table-pagination"><PaginationControls page={unlockingNodePage} lastPage={unlockingNodeLastPage} pageSize={unlockingNodePageSize} onPageChange={setUnlockingNodePage} onPageSizeChange={(size) => { setUnlockingNodePageSize(size); setUnlockingNodePage(0); }} /></div>}
+            {lifecycleView === "deregistered" && deregisteredNodes.length > 0 && <div className="table-pagination"><PaginationControls page={deregisteredNodePage} lastPage={deregisteredNodeLastPage} pageSize={deregisteredNodePageSize} onPageChange={setDeregisteredNodePage} onPageSizeChange={(size) => { setDeregisteredNodePageSize(size); setDeregisteredNodePage(0); }} /></div>}
             {(lifecycleView === "unlocking" || lifecycleView === "deregistered") && liveNetwork?.targetVerified && <p className="unlock-estimate-note">Estimates use verified unlock heights and the {liveNetwork.targetSeconds}-second target block time reported by the chain. Actual timing varies with block production. Historical schedules without a current verified lock have no expiry estimate.</p>}
           </div>}
         </section>
+
+        <ForkMonitor embedded network={liveNetwork} serviceNodes={serviceNodes} observedAt={serviceNodeObservedAt} observationHeight={serviceNodeHeight} connection={connection} displayNow={displayNow} openBlock={openBlock} openServiceNode={openServiceNode} />
       </section>}
 
       {serviceNodesOnly && <section className="staking service-nodes-page shell" id="staking">
         <div className="section-heading">
-          <div><h2>{"Service Node Overview"}</h2></div>
+          <div className="node-title">
+            <h1>{"Service Node Overview"}</h1>
+            <MetricInfoButton target="node-search-help" label="Node search, proof age and rewards" expanded={showNodeHelp} onClick={() => setShowNodeHelp(open => !open)} />
+          </div>
         </div>
-        <form className="service-node-search" role="search" onSubmit={(event) => event.preventDefault()}>
-          <span className="service-node-search-icon"><UiIcon name="search" size={20} /></span>
-          <input
-            type="search"
-            aria-label="Search Service Nodes by public key"
-            placeholder="Search by node public key"
-            value={serviceNodeQuery}
-            onChange={(event) => { setServiceNodeQuery(event.target.value); setServiceNodePage(0); }}
-            autoComplete="off"
-            spellCheck={false}
-            autoCapitalize="none"
-          />
-          {serviceNodeQuery && <button type="button" onClick={() => { setServiceNodeQuery(""); setServiceNodePage(0); }} aria-label="Clear Service Node search">Clear</button>}
-          <span className="service-node-search-count notranslate" translate="no">{serviceNodeQuery.trim() ? `RESULTS: ${compact(filteredServiceNodes.length)}` : `TOTAL NODES: ${serviceNodes ? compact(serviceNodes.total) : "—"}`}</span>
-        </form>
+        <div id="node-search-help" hidden={!showNodeHelp}>
+          <p>Search runs in your browser. A single public key can be shortened to six or more hex characters. For a list, use full public keys or public staking addresses of operators or contributors.</p>
+          <p>The status filter applies to all matches. Choose All nodes to search across every status.</p>
+          <p>Proof age shows the time since the last uptime proof. An amber value flags a missing proof or one over two hours old.</p>
+          <p>Registered and last reward refer to block heights. The next reward estimate assumes one turn per target block and an unchanged queue. Actual timing can vary.</p>
+          <p>Export CSV includes all matching nodes across pages.</p>
+        </div>
+        <div className="node-toolbar">
+          <form className="service-node-search" role="search" id="node-search" onSubmit={(event) => event.preventDefault()}>
+            <span className="service-node-search-icon"><UiIcon name="search" size={20} /></span>
+            {batchOpen ? <textarea
+              ref={batchSearchRef}
+              rows={4}
+              aria-label="Batch search by public keys or staking addresses"
+              aria-describedby="node-batch-guide node-search-safety"
+              placeholder="Paste a list of public keys or staking addresses"
+              value={serviceNodeQuery}
+              onChange={event => updateNodeSearch(event.target.value)}
+              autoComplete="off" spellCheck={false} autoCapitalize="none"
+            /> : <input
+              ref={globalSearchRef}
+              type="search"
+              aria-label="Search Service Nodes by public key or staking address"
+              aria-describedby="node-batch-guide node-search-safety"
+              placeholder="Public key or staking address"
+              onPaste={(event) => {
+                const text = event.clipboardData.getData("text").replace(/\r\n?/g, "\n");
+                if (!text.trim().includes("\n")) return;
+                event.preventDefault();
+                const input = event.currentTarget;
+                const start = input.selectionStart ?? input.value.length;
+                const end = input.selectionEnd ?? start;
+                updateNodeSearch(input.value.slice(0, start) + text + input.value.slice(end));
+                switchNodeEditor(true);
+              }}
+              value={(serviceNodeQuery ?? "").replace(/[\r\n]/g, " ")}
+              onChange={event => updateNodeSearch(event.target.value)}
+              autoComplete="off" spellCheck={false} autoCapitalize="none"
+            />}
+            {serviceNodeQuery && <button type="button" onClick={() => {
+              updateNodeSearch("");
+              (batchSearchRef.current ?? globalSearchRef.current)?.focus();
+            }} aria-label="Clear Service Node search">Clear</button>}
+          </form>
+          <div className="node-tools">
+            <select aria-label="Filter Service Nodes" value={nodeTools?.filter ?? "all"} onChange={(event) => {
+              nodeTools.setFilter(event.target.value as keyof typeof nodeFilters);
+              setServiceNodePage(0);
+            }}>
+              {Object.entries(nodeFilters).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+            <button type="button" disabled={!filteredServiceNodes.length} title="Download all matching nodes across pages"
+              onClick={() => downloadNodeCsv(filteredServiceNodes, serviceNodeHeight, nodeTools.turns, Math.floor(displayNow / 1000))}>
+              <UiIcon name="contribution" size={15} /> Export CSV
+            </button>
+          </div>
+          <div className="node-search-guide">
+            <button type="button" className="node-batch-toggle" aria-controls="node-search" aria-expanded={batchOpen}
+              onClick={() => switchNodeEditor(!batchOpen)}>
+              <svg aria-hidden="true" viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                <path d="M6.5 4h9m-9 5h9m-9 5h9M2.5 4h.2m-.2 5h.2m-.2 5h.2" />
+              </svg>
+              {batchOpen ? "Single line" : "Batch search"}
+            </button>
+            <p id="node-batch-guide">Paste up to <strong>{NODE_SEARCH_LIMIT}</strong> full public keys or staking addresses. Separate them with commas or line breaks.</p>
+            <div className="node-search-counts" aria-live="polite">
+              {(batchOpen || (nodeTools?.entryCount ?? 0) > 1) && <span translate="no">{nodeTools?.entryCount ?? 0} / {NODE_SEARCH_LIMIT}</span>}
+              {nodeTools?.filtering && <span className="service-node-search-count notranslate" translate="no">{`RESULTS: ${compact(filteredServiceNodes.length)}`}</span>}
+            </div>
+          </div>
+          <p id="node-search-safety">Search runs locally. Never enter a seed or private key.</p>
+        </div>
+        {nodeTools?.message && <div role="status" className="node-tools node-tools-message">
+          <p>{nodeTools?.message}</p>
+          {nodeTools.retry && <button type="button" onClick={nodeTools.retry}>Retry</button>}
+        </div>}
         <div className="staking-stats">
-          <article><small>{"TOTAL SERVICE NODES"}</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.total) : "—"}</strong></article>
-          <article><small>{"ACTIVE NODES"}</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.active) : "—"}</strong></article>
-          <article><small>{"STAKING REQUIREMENT"}</small><strong className="notranslate" translate="no">{serviceNodes ? jude(serviceNodes.stakingRequirement) : "—"} <i>JUDE</i></strong></article>
-          <article><small>{"TOTAL STAKED"}</small><strong className="notranslate" translate="no">{serviceNodes ? jude(serviceNodes.totalContributed) : "—"} <i>JUDE</i></strong></article>
-          <article className="unlocking-stat"><small>{"UNLOCKING NODES"}</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.exiting) : "—"}</strong></article>
-          <article><small>{"DECOMMISSIONED NODES"}</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.decommissioned) : "—"}</strong></article>
+          <article><small>Total nodes</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.total) : "—"}</strong></article>
+          <article><small>Active nodes</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.active) : "—"}</strong></article>
+          <article><small>Decommissioned</small><strong className="notranslate" translate="no">{serviceNodes ? compact(serviceNodes.decommissioned) : "—"}</strong></article>
+          <article><small>Required stake</small><strong className="notranslate" translate="no">{serviceNodes ? jude(serviceNodes.stakingRequirement) : "—"} <i>JUDE</i></strong></article>
+          <article><small>Total staked</small><strong className="notranslate" translate="no">{serviceNodes ? jude(serviceNodes.totalContributed) : "—"} <i>JUDE</i></strong></article>
         </div>
-        {awaitingServiceNodeRows.length > 0 && <AwaitingContributionsPanel nodes={awaitingServiceNodeRows} onOpen={openServiceNode} />}
-        {Boolean(serviceNodes?.decommissionedNodes.length) && (
+        {!nodeTools?.filtering && awaitingServiceNodeRows.length > 0 && <AwaitingContributionsPanel nodes={awaitingServiceNodeRows} onOpen={openServiceNode} />}
+        {!nodeTools?.filtering && Boolean(serviceNodes?.decommissionedNodes.length) && (
           <section className="decommissioned-live" aria-label="Temporarily decommissioned service nodes">
             <div className="decommissioned-live-heading">
               <div>
@@ -302,24 +387,39 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
             </div>
           </section>
         )}
+        <div className="node-timing-guide">
+          <span><i aria-hidden="true" />Amber marks missing proofs or proofs older than 2 hours.</span>
+          <span><b aria-hidden="true">≈</b> Estimated time to the next reward if the queue stays unchanged.</span>
+        </div>
         <div className="table-card nodes-table">
-          <div className="table-head"><span>{"STATUS"}</span><span>{"NODE PUBLIC KEY"}</span><span>{"CONTRIBUTORS"}</span><span>{"OPERATOR FEE (%)"}</span><span>{"STAKE (JUDE)"}</span><span>{"REGISTRATION HEIGHT"}</span><span title="Sorted by latest reward block height">{"LAST REWARD BLOCK ↓"}</span><span>{"NODE VERSION"}</span></div>
+          <div className="table-head">
+            <span>Status</span><span>Node public key</span>
+            <span title="Time since the latest uptime proof (hours:minutes:seconds)">Proof age</span>
+            <span>Stake (JUDE)</span><span title="Sorted by latest reward block height">Last reward ↓</span>
+            <span title="Estimated time to the next reward">Est. next</span>
+            <span>Contributors</span><span title="Operator fee">Fee</span><span title="Registration block height">Registered</span><span>Version</span>
+          </div>
           {paginatedServiceNodes.map((node) => (
             <div className="table-row service-node-row-link notranslate" translate="no" key={node.publicKey} role="button" tabIndex={0} aria-label={`Open Service Node ${node.publicKey}`} onClick={() => openServiceNode(node.publicKey)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void openServiceNode(node.publicKey); } }}>
-              {node.unlocking
-                ? <span className="node-unlocking"><TxTypeBadge type="unlock" compact iconOnly /></span>
-                : <span className={node.active ? "node-active" : "node-inactive"}>{node.active ? "● ACTIVE" : node.funded ? "○ DECOMMISSIONED" : "○ AWAITING CONTRIBUTIONS"}</span>}
-              <IdentifierCell className="node-key detail-link" value={node.publicKey} label="Service Node public key" />
-              <span>{node.contributors}/{node.maxContributors}</span>
-              <span>{node.operatorFee == null ? "NOT REPORTED" : node.operatorFee}</span>
-              <span>{jude(node.contributed)}</span>
-              <span className="block-height detail-link">{compact(node.registeredAt)}</span>
-              <span className="block-height detail-link">{compact(node.lastRewardAt)}</span>
-              <span>{node.version}</span>
+              <span className={node.unlocking ? "node-unlocking" : node.active ? "node-active" : "node-inactive"}>
+                {node.unlocking ? "Unlocking" : node.active ? "Active" : node.funded ? "Decommissioned" : "Awaiting stake"}
+              </span>
+              <IdentifierCell className="node-key detail-link" shortKey value={node.publicKey} label="Service Node public key" />
+              <span data-label="Proof age" className={proofAlert(node.lastUptimeProof, Math.floor(displayNow / 1000)) ? "node-proof-alert" : ""}
+                title={node.lastUptimeProof ? utcTimestamp(node.lastUptimeProof) : undefined}>
+                {node.lastUptimeProof && node.lastUptimeProof * 1000 <= displayNow ? age(node.lastUptimeProof, displayNow) : "Unavailable"}
+              </span>
+              <span data-label="Stake (JUDE)">{jude(node.contributed)}</span>
+              <span data-label="Last reward" className="block-height detail-link">{node.lastRewardAt > 0 ? compact(node.lastRewardAt) : "—"}</span>
+              <span data-label="Est. next"><NodeRewardEstimate turn={nodeTools?.turns.get(node.publicKey)} now={Math.floor(displayNow / 1000)} /></span>
+              <span data-label="Contributors">{node.contributors}/{node.maxContributors}</span>
+              <span data-label="Fee" title="Operator fee">{node.operatorFee == null ? "—" : `${node.operatorFee}%`}</span>
+              <span data-label="Registered" className="block-height detail-link">{compact(node.registeredAt)}</span>
+              <span data-label="Version">{node.version}</span>
             </div>
           ))}
-          {!serviceNodes && <div className="nodes-loading notranslate" translate="no">{serviceNodeStatus === "offline" ? "Service Node data is temporarily unavailable. Retrying automatically." : "Awaiting service node data"}</div>}
-          {serviceNodes && filteredServiceNodes.length === 0 && <div className="nodes-loading">No Service Node public key matches this search.</div>}
+          {!serviceNodes && serviceNodeStatus === "offline" && <div className="nodes-loading notranslate" translate="no" role="status">Service Node data is temporarily unavailable.</div>}
+          {serviceNodes && !nodeTools?.message && filteredServiceNodes.length === 0 && <div className="nodes-loading" role="status">No Service Nodes match the current search and filter.</div>}
         </div>
         <div className="table-pagination">
           <PaginationControls
@@ -380,7 +480,7 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
               <span>{node.version}</span>
             </div>
           ))}
-          {!serviceNodes && <div className="nodes-loading notranslate" translate="no">{serviceNodeStatus === "offline" ? "Service Node data is temporarily unavailable. Retrying automatically." : "Awaiting service node data"}</div>}
+          {!serviceNodes && serviceNodeStatus === "offline" && <div className="nodes-loading notranslate" translate="no" role="status">Service Node data is temporarily unavailable.</div>}
         </div>
         <div className="table-pagination">
           <PaginationControls page={homepageServiceNodePage} lastPage={homepageServiceNodeLastPage} pageSize={homepageServiceNodePageSize} loading={!serviceNodes} onPageChange={setHomepageServiceNodePage} onPageSizeChange={(size) => { setHomepageServiceNodePageSize(size); setHomepageServiceNodePage(0); }} />
@@ -419,7 +519,7 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
               </div>
             </details>
           ))}
-          {!quorums?.records.length && <div className="nodes-loading notranslate" translate="no">{quorums ? "0 QUORUM RECORDS" : "Awaiting quorum records"}</div>}
+          {quorums && quorums.records.length === 0 && <div className="nodes-loading notranslate" translate="no">No quorum records in this range.</div>}
         </div>
         <div className="table-pagination">
           <PaginationControls page={quorumPage} lastPage={liveNetwork ? Math.min(10000, Math.floor(liveNetwork.height / quorumPageSize)) : 0} pageSize={quorumPageSize} loading={quorumLoading} onPageChange={(page) => void changeQuorumPage(page)} onPageSizeChange={changeQuorumPageSize} onPrefetchPage={(page) => prefetchSnapshot({ quorumPage: page })} disableNext={Boolean(quorums && !quorums.hasOlder)} />
@@ -462,14 +562,14 @@ export function ExplorerView({ serviceNodeStatus, serviceNodeObservedAt, service
       {detailPending && <div className="detail-request-status" aria-live="polite" aria-atomic="true">
         <div className="detail-request-card">
           <span className={`detail-request-mark ${detailPending.kind}`} aria-hidden="true"><i /></span>
-          <span className="detail-request-copy"><small>{"LIVE MAINNET QUERY"}</small><strong>{detailPending.title}</strong><em>{detailPending.message}</em></span>
+          <span className="detail-request-copy"><strong>{detailPending.title}</strong></span>
           <button type="button" onClick={closeDetail} aria-label={"Cancel detail request"}>×</button>
         </div>
       </div>}
       {detail && <div ref={detailBackdropRef} className={detail.fullPage ? "detail-backdrop detail-page-backdrop" : "detail-backdrop"} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeDetail(); }}>
         <div key={detailRenderKey} className={detail.fullPage ? `detail-modal detail-page detail-resolved${detail.kind ? ` ${detail.kind}-detail-page` : ""}` : "detail-modal detail-resolved"} role="dialog" aria-modal={detail.fullPage ? undefined : true} aria-labelledby="detail-title">
           <header><div>{detail.fullPage && <button className="detail-back-button" aria-label={"Back"} onClick={closeDetail}>← {"Back"}</button>}<h2 id="detail-title">{detail.title}</h2></div>{!detail.fullPage && <button aria-label={"Close details"} onClick={closeDetail}>×</button>}</header>
-          {detail.sections ? <div className="detail-sections">{detail.sections.map((section) => <section className="detail-section" key={section.title}><div className="detail-subheading"><h3>{section.title}</h3></div><dl>{section.rows.map((row) => <div key={row.label}><dt>{row.label}</dt><dd className={isBlockHeightLabel(row.label) ? "block-height" : undefined}><DetailValue value={row.value} /></dd></div>)}</dl></section>)}</div> : <div className="detail-grid">{detail.rows.map((row) => <div key={row.label}><small>{row.label}</small><DetailValue value={row.value} /></div>)}</div>}
+          {detail.sections ? <div className="detail-sections">{detail.sections.map((section) => <section className="detail-section" key={section.title}><div className="detail-subheading"><h3>{section.title}</h3></div><dl>{section.rows.map((row) => <div key={row.label}><dt>{row.label}</dt><dd className={isBlockHeightLabel(row.label) ? "block-height" : undefined}><DetailValue value={row.value} label={row.label.toLowerCase()} /></dd></div>)}</dl></section>)}</div> : <div className="detail-grid">{detail.rows.map((row) => <div key={row.label}><small>{row.label}</small><DetailValue value={row.value} label={row.label.toLowerCase()} /></div>)}</div>}
           {detail.outputs && detail.outputs.length > 0 && <section className="detail-outputs"><div className="detail-subheading"><h3>{detail.outputTitle || "Transaction Outputs"}</h3></div><div className={`detail-output-table${hasOutputUnlock ? "" : " no-output-unlock"}`}><div className="detail-output-head"><span>#</span><span>{"OUTPUT KEY"}</span><span>{"AMOUNT"}</span>{hasOutputUnlock && <span>{"UNLOCK TIME / HEIGHT"}</span>}</div>{detail.outputs.map((output) => <div className="detail-output-row" key={`${output.index}-${output.key}`}><span>{output.index}</span><code>{output.key}</code><strong className={output.confidential ? "private-amount" : undefined}>{output.confidential ? "Confidential" : output.amount == null ? "Not reported" : `${atomicJude(output.amount)} JUDE`}</strong>{hasOutputUnlock && <span className="block-height">{output.unlockHeight > 0 ? compact(output.unlockHeight) : "—"}</span>}</div>)}</div></section>}
           {detail.inputs && detail.inputs.length > 0 && <section className="detail-inputs"><div className="detail-subheading"><h3>{`Inputs (${detail.inputs.length})`}</h3></div><div className="detail-input-list">{detail.inputs.map((input) => <article key={`${input.index}-${input.keyImage}`}><header><span>{`INPUT ${input.index}`}</span><TxTypeBadge type={input.type === "coinbase" ? "block-reward" : "transfer"} compact iconOnly /></header><dl className="input-summary">{input.keyImage && <div><dt>{"KEY IMAGE"}</dt><dd><code>{input.keyImage}</code></dd></div>}{input.type !== "coinbase" && <div><dt>{"AMOUNT"}</dt><dd className={input.amount ? undefined : "private-amount"}>{input.amount ? `${atomicJude(input.amount)} JUDE` : "Confidential"}</dd></div>}{input.ringSize > 0 && <div><dt>{"RING SIZE"}</dt><dd>{input.ringSize}</dd></div>}</dl>{input.ringSize > 0 && <div className="ring-members"><div className="ring-head"><span>#</span><span>{"RING MEMBER / OUTPUT KEY"}</span><span>{"SOURCE TX HASH"}</span><span>{"BLOCK HEIGHT"}</span></div>{(input.ringMembers?.length ? input.ringMembers : (input.keyOffsets || []).map((offset) => ({ index: offset, outputKey: "", transactionHash: "", blockHeight: 0, unlocked: false }))).map((member, memberIndex) => <div className="ring-row" key={`${input.index}-${member.index}-${memberIndex}`}><span>{memberIndex}</span><code>{member.outputKey || `Output index ${compact(member.index)}`}</code><span>{member.transactionHash ? <button className="detail-link link" onClick={() => openTransaction(member.transactionHash)}>{hashPreview(member.transactionHash)}</button> : "Unavailable from node"}</span><span>{member.blockHeight ? <button className="detail-link block-height" onClick={() => openBlock(member.blockHeight)}>{compact(member.blockHeight)}</button> : "N/A"}</span></div>)}</div>}</article>)}</div></section>}
           {detail.raw && <details className="raw-details"><summary>{detail.kind === "service-node" ? "Show Raw Service Node Data" : detail.kind === "block" ? "Show Raw Block Data" : "Show Raw Transaction Data"}</summary><pre>{detail.raw}</pre></details>}

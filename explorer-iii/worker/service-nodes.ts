@@ -1,7 +1,8 @@
 import type { RpcServiceNode, RpcInfo, RpcEnvelope, RpcMethods } from "./rpc-types";
-import { JUDECOIN_RPC_NODES } from "./constants";
-import { rpcFetchNode, rpcNodePreference, cachedRpcResult, rpcResponseCache } from "./rpc";
+import { rpcFetchNode, rpcNodePreference, cachedRpcResult, rpcResponseCache, firstValidRpcSource, trustedMainnetInfo } from "./rpc";
 import { buildUpgradeReadiness, normalizeNodeVersion } from "./fork";
+import { noStoreJson } from "./responses";
+import { isStakeAddress, stakeAddressDigest, STAKE_INDEX_MAX_ENTRIES, STAKE_INDEX_MAX_NODES, type StakeAddressIndex } from "../app/explorer/stake-address";
 
 function serviceNodeTotalReserved(node: RpcServiceNode) {
   return (node.contributors || []).reduce(
@@ -54,6 +55,8 @@ export async function serviceNodeStatesRequest(requestedTip?: number) {
       total_contributed: true,
       registration_height: true,
       last_reward_block_height: true,
+      last_reward_transaction_index: true,
+      operator_address: true,
       last_uptime_proof: true,
       service_node_version: true,
       requested_unlock_height: true,
@@ -70,10 +73,10 @@ export async function serviceNodeStatesRequest(requestedTip?: number) {
 
   const cacheKey = "service-nodes:paired-v3";
   const load = async () => {
-    const result = await Promise.any(JUDECOIN_RPC_NODES.map(async (node) => {
+    const result = await firstValidRpcSource(async (node, signal) => {
       const [infoResponse, serviceNodesResponse] = await Promise.all([
-        rpcFetchNode<RpcInfo>(node, "/get_info", undefined, 35_000),
-        rpcFetchNode<RpcEnvelope<RpcMethods["get_service_nodes"]>>(node, "/json_rpc", init),
+        rpcFetchNode<RpcInfo>(node, "/get_info", { signal }, 35_000),
+        rpcFetchNode<RpcEnvelope<RpcMethods["get_service_nodes"]>>(node, "/json_rpc", { ...init, signal }),
       ]);
       const info = infoResponse.data;
       const serviceNodesResult = serviceNodesResponse.data?.result;
@@ -81,6 +84,7 @@ export async function serviceNodeStatesRequest(requestedTip?: number) {
       if (info?.status !== "OK" || info?.mainnet !== true || info?.nettype !== "mainnet"
         || !Number.isInteger(info?.height) || topHeight < 0
         || serviceNodesResult?.status !== "OK"
+        || ("untrusted" in serviceNodesResult && serviceNodesResult.untrusted !== false)
         || !Array.isArray(serviceNodesResult?.service_node_states)
         || (Number.isInteger(requestedTip) && Number(requestedTip) >= 0 && topHeight < Number(requestedTip))) {
         throw new Error("Invalid Judecoin service-node response");
@@ -92,7 +96,7 @@ export async function serviceNodeStatesRequest(requestedTip?: number) {
           serviceNodeStates: serviceNodesResult.service_node_states,
         },
       };
-    }));
+    });
     rpcNodePreference.current = result.node;
     return result;
   };
@@ -136,6 +140,9 @@ export function buildServiceNodesSnapshot(currentServiceNodeStates: RpcServiceNo
         requirement: node.staking_requirement,
         registeredAt: node.registration_height,
         lastRewardAt: node.last_reward_block_height,
+        ...(Number.isSafeInteger(node.last_reward_transaction_index)
+          && node.last_reward_transaction_index! >= 0 && node.last_reward_transaction_index! <= 0xffff_ffff
+          ? { rewardIndex: node.last_reward_transaction_index } : {}),
         lastUptimeProof: node.last_uptime_proof,
         version: normalizeNodeVersion(node.service_node_version) ?? "Unknown",
         unlocking: node.requested_unlock_height > topHeight,
@@ -193,6 +200,59 @@ export async function serviceNodesLiveSnapshot(requestedTip?: number) {
     live: true,
     fetchedAt: new Date().toISOString(),
     height: topHeight,
-    serviceNodes: buildServiceNodesSnapshot(currentServiceNodeStates, topHeight),
+    serviceNodes: {
+      ...buildServiceNodesSnapshot(currentServiceNodeStates, topHeight),
+      ...(trustedMainnetInfo(info) ? { topHash: info.top_block_hash.toLowerCase() } : {}),
+    },
   };
+}
+
+export async function buildStakeAddressIndex(states: RpcServiceNode[], height: number, topHash: string): Promise<StakeAddressIndex> {
+  if (states.length > STAKE_INDEX_MAX_NODES) throw new Error("Registration index exceeds limit");
+  const index: StakeAddressIndex = { height, topHash, incomplete: false, rows: [] };
+  const seen = new Set<string>();
+  const unique = new Set<string>();
+  let count = 0;
+  for (const node of states) {
+    if (node.requested_unlock_height > 0 && node.requested_unlock_height <= height) continue;
+    const key = node.service_node_pubkey.toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(key) || seen.has(key)
+      || !Number.isSafeInteger(node.requested_unlock_height) || node.requested_unlock_height < 0
+      || (node.contributors && (!Array.isArray(node.contributors) || node.contributors.length > 9))) {
+      throw new Error("Invalid registration data");
+    }
+    seen.add(key);
+    const candidates = [node.operator_address, ...(node.contributors || []).map((entry) => entry?.address)];
+    if (!node.contributors?.length || !candidates.every(isStakeAddress)) index.incomplete = true;
+    const addresses = [...new Set(candidates.filter(isStakeAddress))];
+    count += addresses.length;
+    if (count > STAKE_INDEX_MAX_ENTRIES) throw new Error("Registration index exceeds limit");
+    for (const address of addresses) unique.add(address);
+    index.rows.push([key, addresses]);
+  }
+  const addresses = [...unique];
+  const hashes = new Map<string, string>();
+  for (let i = 0; i < addresses.length; i += 64) {
+    await Promise.all(addresses.slice(i, i + 64).map(async (address) => {
+      hashes.set(address, await stakeAddressDigest(address, topHash));
+    }));
+  }
+  for (const row of index.rows) row[1] = row[1].map((address) => hashes.get(address)!);
+  return index;
+}
+
+let latestStakeIndex: StakeAddressIndex | undefined;
+export async function serviceNodeAddressIndexResponse(): Promise<Response> {
+  try {
+    const { data } = await serviceNodeStatesRequest();
+    if (!trustedMainnetInfo(data?.info)) throw new Error("Unverified chain tip");
+    const height = data.info.height - 1;
+    const topHash = data.info.top_block_hash.toLowerCase();
+    if (latestStakeIndex?.topHash !== topHash || latestStakeIndex.height !== height || latestStakeIndex.incomplete) {
+      latestStakeIndex = await buildStakeAddressIndex(data.serviceNodeStates, height, topHash);
+    }
+    return noStoreJson(latestStakeIndex);
+  } catch {
+    return noStoreJson({ error: "Public registrations are temporarily unavailable" }, 503);
+  }
 }

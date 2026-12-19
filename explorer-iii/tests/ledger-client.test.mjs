@@ -177,7 +177,7 @@ test("sparse transaction pages retain an advancing cursor and Return latest clea
 test("ledger requests reject malformed render fields, distinguish invalid history from outage, and bound stalled bodies", async () => {
   const timers = new Map(); let id = 0;
   let response = Response.json(page({ totalRecords: 101, position: 0, rows: [{ ...block(), difficulty: "unknown" }] }));
-  const functions = await load("../app/explorer/ledger-requests.ts", ["fetchLedgerPage"], { window: { setTimeout(run) { timers.set(++id, run); return id; }, clearTimeout(key) { timers.delete(key); } }, fetch: async () => response });
+  const functions = await load("../app/explorer/ledger-requests.ts", ["fetchLedgerPage", "clearLedgerCheckpoints"], { window: { setTimeout(run) { timers.set(++id, run); return id; }, clearTimeout(key) { timers.delete(key); } }, fetch: async () => response });
   await assert.rejects(functions.fetchLedgerPage("blocks", new URLSearchParams({ pageSize: "50" })), /Invalid mainnet records/);
   response = Response.json({ live: false }, { status: 409 });
   await assert.rejects(functions.fetchLedgerPage("blocks", new URLSearchParams({ pageSize: "50" })), /history changed/);
@@ -213,7 +213,7 @@ const transaction = (index, height = 100) => ({ hash: index.toString(16).padStar
 async function ledgerRequestHarness(produce) {
   const calls = [], deadlines = [], timers = new Map();
   let timerId = 0;
-  const functions = await load("../app/explorer/ledger-requests.ts", ["fetchLedgerPage"], {
+  const functions = await load("../app/explorer/ledger-requests.ts", ["fetchLedgerPage", "clearLedgerCheckpoints"], {
     window: { setTimeout(callback, delay) { deadlines.push(delay); timers.set(++timerId, callback); return timerId; }, clearTimeout(id) { timers.delete(id); } },
     fetch: async (url, { signal }) => {
       const params = new URL(url, "https://explorer.test").searchParams;
@@ -222,7 +222,7 @@ async function ledgerRequestHarness(produce) {
       return typeof data?.json === "function" ? data : Response.json(data);
     },
   });
-  return { calls, deadlines, timers, request: (query = { pageSize: "10" }, signal, scope) => functions.fetchLedgerPage("transactions", new URLSearchParams(query), signal, scope) };
+  return { calls, deadlines, timers, clear: functions.clearLedgerCheckpoints, request: (query = { pageSize: "10" }, signal, scope) => functions.fetchLedgerPage("transactions", new URLSearchParams(query), signal, scope) };
 }
 
 test("sparse scan segments fill one transaction page with remaining take, one deadline, and a stable next cursor", async () => {
@@ -430,4 +430,74 @@ test("server history seeds retain their cursor and page size while mismatched or
   assert.equal(partial.data, null);
   const home = server.useLedgerRefresh("transactions", { scope: "home", initialData: { ...history, pageSize: 10, position: 0, rows: history.rows.slice(0, 10) } });
   assert.equal(home.data.rows.length, 10); assert.equal(home.pageSize, 10); assert.equal(home.cursor, null); assert.equal(home.loading, false);
+});
+
+test("only a corroborated branch change unlocks lower ledger anchors and a different hash at the same height", async () => {
+  for (const kind of ["blocks", "transactions"]) {
+    for (const height of [99, 100]) {
+      const previous = page({ position: 0, totalRecords: 101 });
+      const replacement = page({ position: 0, totalRecords: height + 1, height, anchorHeight: height, anchorHash: "b".repeat(64) });
+      let current = previous;
+      const harness = await ledgerHarness(kind, async () => current);
+      assert.equal(harness.render().data.anchorHash, HASH);
+      current = replacement;
+      harness.resume(); await settle();
+      const view = harness.render();
+      assert.equal(view.data.anchorHash, HASH, "One anomalous read cannot displace a verified anchor");
+      view.resetBranch({
+        head: { network: { height, topHash: replacement.anchorHash } },
+        displaced: { network: { height: 100, topHash: HASH } },
+      });
+      assert.equal(harness.render().data, null, "The old branch is no longer visible during recovery");
+      await settle();
+      assert.equal(harness.render().data.anchorHeight, height);
+      assert.equal(harness.render().data.anchorHash, replacement.anchorHash);
+      current = previous;
+      harness.resume(); await settle();
+      assert.equal(harness.render().data.anchorHash, replacement.anchorHash, "Delayed data from the abandoned branch cannot return");
+      harness.close();
+    }
+  }
+});
+
+test("branch recovery keeps the selected historical cursor and refetches its anchor", async () => {
+  const calls = [];
+  const harness = await ledgerHarness("blocks", async (_kind, params) => {
+    calls.push(params.get("cursor"));
+    return page({ position: 50, totalRecords: 81, anchorHeight: 80, anchorHash: "c".repeat(64) });
+  }, "https://explorer.test/blocks?cursor=historical&page=2");
+  const view = harness.render();
+  assert.equal(view.cursor, "historical");
+  calls.length = 0;
+  view.resetBranch({ head: { network: { height: 99, topHash: "b".repeat(64) } }, displaced: { network: { height: 100, topHash: HASH } } });
+  harness.render();
+  await settle();
+  assert.deepEqual(calls, ["historical", "historical"]);
+  assert.equal(harness.render().data.anchorHeight, 80);
+  assert.equal(harness.render().cursor, "historical");
+  harness.close();
+});
+
+test("transaction segments rebase prior confirmations on the final verified tip in either direction", async () => {
+  for (const [before, after] of [[100, 103], [103, 100]]) {
+    const first = page({ height: before, pageSize: 10, totalRecords: 2, position: 0, rows: [{ ...transaction(1), confirmations: before - 100 + 1 }], nextCursor: "segment-2", scanLimited: true });
+    const second = page({ height: after, pageSize: 10, totalRecords: 2, position: 1, rows: [{ ...transaction(2, 99), confirmations: after - 99 + 1 }], nextCursor: null, hasMore: false });
+    const harness = await ledgerRequestHarness((_params, call) => call === 1 ? first : second);
+    const data = await harness.request();
+    assert.equal(data.height, after);
+    assert.deepEqual(Array.from(data.rows, (row) => row.confirmations), [after - 100 + 1, after - 99 + 1]);
+  }
+});
+
+test("a response in flight when the branch changes cannot restore a discarded transaction checkpoint", async () => {
+  let finish;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const data = page({ pageSize: 10, totalRecords: 1, position: 0, rows: [transaction(1)], nextCursor: null, hasMore: false });
+  const harness = await ledgerRequestHarness((_params, call) => call === 1 ? pending : data);
+  const request = harness.request();
+  harness.clear();
+  finish(data);
+  await assert.rejects(request, /Chain changed/);
+  assert.equal((await harness.request()).rows.length, 1);
+  assert.equal(harness.calls[1].has("cursor"), false);
 });

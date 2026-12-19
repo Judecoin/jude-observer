@@ -1,6 +1,6 @@
-import { MAX_QUORUM_PAGE, MAX_QUORUM_TIP, JUDECOIN_RPC_NODES, EXPLORER_PAGE_SIZE } from "./constants";
+import { MAX_QUORUM_PAGE, MAX_QUORUM_TIP, EXPLORER_PAGE_SIZE } from "./constants";
 import type { RpcResult, RpcEnvelope, RpcMethods } from "./rpc-types";
-import { cachedRpcFetchNode, rpcNodePreference } from "./rpc";
+import { rpcFetchNode, cachedRpcResult, firstValidRpcSource, rpcNodePreference } from "./rpc";
 
 export function requestedQuorumPage(url: URL) {
   const raw = url.searchParams.get("page") || "0";
@@ -56,8 +56,9 @@ async function verifiedTestingQuorumRequest(
     method: "POST",
     body: JSON.stringify({ jsonrpc: "2.0", id: "explorer-read-only", method: "get_quorum_state", params }),
   };
-  const verified = await Promise.any(JUDECOIN_RPC_NODES.map(async (node) => {
-    const response = await cachedRpcFetchNode<RpcEnvelope<RpcMethods["get_quorum_state"]>>(node, "/json_rpc", init);
+  const cacheKey = `quorums:verified-v1:${JSON.stringify({ params, pageSize, expectedEndHeight })}`;
+  const verified = await cachedRpcResult(cacheKey, () => firstValidRpcSource(async (node, signal) => {
+    const response = await rpcFetchNode<RpcEnvelope<RpcMethods["get_quorum_state"]>>(node, "/json_rpc", { ...init, signal });
     const parsed = verifiedTestingQuorumRecords(response, pageSize);
     if (expectedEndHeight != null) {
       const expectedStartHeight = Number(params.start_height);
@@ -71,10 +72,10 @@ async function verifiedTestingQuorumRequest(
         throw new Error("Judecoin testing-quorum data has not reached the complete requested range");
       }
     }
-    return { node, ...parsed };
+    return { node, data: parsed };
   }));
   rpcNodePreference.current = verified.node;
-  return verified;
+  return { node: verified.node, ...verified.data };
 }
 
 export async function quorumPageSnapshot(topHeight: number, quorumPage: number, pageSize = EXPLORER_PAGE_SIZE) {
