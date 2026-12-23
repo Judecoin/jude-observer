@@ -22,6 +22,14 @@ class PosPresentationTests(unittest.TestCase):
         result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), 'False')
 
+    def test_mainnet_rejects_mock_mode_before_loading_dependencies(self):
+        result = subprocess.run(
+            [sys.executable, '-S', '-c', 'import mainnet'],
+            env=dict(os.environ, MOCK_MODE='1'), capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('RuntimeError: MOCK_MODE must be disabled for mainnet', result.stderr)
+
     def test_large_chain_amount_retains_atomic_precision(self):
         self.assertEqual(format_jude(18_446_744_000_000_001, tag=False),
                          '18446744.000000001')
