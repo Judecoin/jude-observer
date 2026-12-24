@@ -414,9 +414,6 @@ span.icon {
     flex: 1;
     min-width: 300px;
 }
-.sn-details-layout img.qr {
-    flex-shrink: 0;
-}
 
 /* Pulse quorum block producers */
 .quorum-card .quorum-nodes.producer .quorum-node {
@@ -498,9 +495,6 @@ html.zoomed-mobile .data-table td.font-mono a {
     }
     .sn-details-layout {
         flex-direction: column;
-    }
-    .sn-details-layout img.qr {
-        align-self: center;
     }
     .tx-legend {
         font-size: 0.6875rem;
